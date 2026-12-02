@@ -46,6 +46,19 @@
     <!-- ==================== ACTIVITY TAB ==================== -->
     <div id="panelActivity" class="tab-panel" role="tabpanel" aria-labelledby="tabActivity" tabindex="0">
 
+      <!-- Workshop Model Switcher (Decision vs No-Thinking LLMs) -->
+      <section class="card mode-card">
+        <div class="card-title mode-card-head">
+          <span class="title-with-icon">
+            <svg class="ui-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span data-i18n="modeCardTitle">Processing Model</span>
+          </span>
+          <span id="activeModeBadge" class="badge badge-mode-decision" data-i18n="modeBadgeDecision">Decision · System One</span>
+        </div>
+        <div id="modeChips" class="mode-grid" role="radiogroup"></div>
+        <p id="modeActiveHint" class="mode-hint"></p>
+      </section>
+
       <!-- Usage Statistics -->
       <section class="card stats-card">
         <button type="button" id="btnClearCache" class="btn-clear-cache">
@@ -67,6 +80,40 @@
         <div class="stat-item" data-i18n-title="statDeferredTitle" title="Number of violating posts whose hide was delayed while they remained in the reading area">
           <div class="stat-value" id="statDeferred">0</div>
           <div class="stat-label" data-i18n="statDeferred">Hide delayed</div>
+        </div>
+      </section>
+
+      <!-- Live Speed & Cost Benchmark Comparison -->
+      <section class="card benchmark-card" id="benchmarkCard">
+        <div class="card-title benchmark-head">
+          <span class="title-with-icon">
+            <svg class="ui-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span data-i18n="benchCardTitle">Speed &amp; Cost Benchmark</span>
+          </span>
+          <div class="benchmark-actions">
+            <button type="button" id="btnRunHeadToHead" class="btn-h2h" data-i18n-title="benchRunH2hTitle" title="Auto-scroll facebook.com to collect 30 posts (without hiding) and benchmark all 4 models">
+              <svg class="ui-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span id="btnRunHeadToHeadText" data-i18n="benchRunH2h">Compare 4 (30 posts)</span>
+            </button>
+            <button type="button" id="btnResetBenchmark" class="btn-xs" data-i18n-title="benchResetTitle" title="Reset benchmark table" aria-label="Reset benchmark">
+              <svg class="ui-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="judge-selector-row">
+          <label for="judgeModelSelect" class="judge-label" data-i18n="benchJudgeLabel">⚖️ Judge model:</label>
+          <select id="judgeModelSelect" class="judge-select"></select>
+        </div>
+        <div id="benchmarkStatusBar" class="benchmark-status hidden"></div>
+        <div id="benchmarkJudgeSummary" class="benchmark-judge-summary hidden"></div>
+        <div id="benchmarkProgressWrap" class="benchmark-progress hidden">
+          <div class="benchmark-progress-track">
+            <div id="benchmarkProgressFill" class="benchmark-progress-fill" style="width: 0%"></div>
+          </div>
+          <div id="benchmarkProgressText" class="benchmark-progress-text"></div>
+        </div>
+        <div id="benchmarkList" class="benchmark-list">
+          <div class="benchmark-empty" data-i18n="benchEmpty">Switch models above and scroll your feed to compare latency &amp; cost live.</div>
         </div>
       </section>
 
@@ -208,6 +255,18 @@
             <div class="setting-desc" data-i18n="whitelistDesc">Topics to always keep (e.g. IT, AI, programming)</div>
           </div>
           <input type="text" id="whitelistCriteria" data-i18n-placeholder="whitelistPlaceholder" placeholder="e.g. IT, AI, Tech jobs, Programming">
+        </div>
+
+        <!-- Compiled Filter Policy Preview (System 2 -> System 1) -->
+        <div id="compiledPolicyBox" class="compiled-policy-box hidden">
+          <div class="compiled-policy-head">
+            <span id="compiledPolicySummary" class="compiled-policy-summary"></span>
+            <div class="compiled-policy-actions">
+              <button type="button" id="btnToggleCompiledPreview" class="compiled-link hidden"></button>
+              <button type="button" id="btnToggleCompiledMode" class="compiled-link"></button>
+            </div>
+          </div>
+          <div id="compiledPolicyDetails" class="compiled-policy-details hidden"></div>
         </div>
 
         <div class="prompt-hint">

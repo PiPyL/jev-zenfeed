@@ -47,6 +47,14 @@
     // Tint is '' (no wash) or a #rrggbb color laid over the blurred post.
     blurClassicStrength: 18,
     blurClassicTint: '',
+    // Workshop benchmark mode: 'jev' (System One decision model) or one of the
+    // no-thinking LLM modes ('gemini-3.5-flash-lite', 'claude-haiku-5.5', 'gpt-6-luna').
+    processingMode: 'jev',
+    // Frontier LLM-as-a-Judge used after the 4-model 30-post benchmark to score accuracy
+    benchmarkJudgeModel: 'google/gemini-4-neon',
+    // Fingerprint-keyed AI-compiled filter policies ({ [criteriaFingerprint]: { hideTopics, keepExceptions, rubricTrue, rubricFalse, ... } }).
+    // Kept outside PROFILE_SETTING_KEYS so platform scopes share compiled rules automatically by criteria fingerprint.
+    compiledPolicies: Object.freeze({}),
     // Per-platform policy copies ("Chung · Facebook · Threads" scope bar).
     // The CURRENT top-level keys stay the shared ("Chung") policy, so existing
     // installs need no migration. A platform missing here (or an empty object)
@@ -59,7 +67,7 @@
   const PUBLIC_SETTING_KEYS = Object.freeze([
     'extensionEnabled', 'filterCriteria', 'whitelistCriteria', 'confidenceThreshold', 'hideMode', 'filterMode', 'language',
     'blurPreset', 'blurFlashcardTopic', 'blurCustomQuotes', 'blurRevealFriction',
-    'blurClassicStrength', 'blurClassicTint', 'platformProfiles'
+    'blurClassicStrength', 'blurClassicTint', 'processingMode', 'platformProfiles'
   ]);
 
   /**
@@ -167,6 +175,10 @@
   // Supports vi, en, zh, ja, de, fr and optional trailing colons/parentheses.
   const EXCEPTION_SPLIT = /\s+(?:trừ|ngoại trừ|ngoại lệ|không ẩn|đừng ẩn|except|unless|but not|other than|außer|sauf|除外|除了)\s*[:(]?\s*/i;
   const EXCEPTION_PREFIX = /^(?:trừ|ngoại trừ|ngoại lệ|không ẩn|đừng ẩn|except|unless|but not|other than|außer|sauf|除外|除了)\s*[:(]?\s*(.+?)\)?$/i;
+  // Scoped exclusion inside a single topic (e.g. "tuyển dụng ngoài ngành IT",
+  // "jobs outside tech", "tuyển dụng không phải IT") preserves the base topic
+  // on the exception so unrelated spam mentioning IT is not exempted.
+  const SCOPED_EXCLUSION_RE = /^(.+?)\s+(?:ngoài(?:\s+ngành)?|không phải(?:\s+ngành)?|ngoại trừ ngành|outside(?:\s+of)?|non-)\s*[:(]?\s*(.+?)\)?$/i;
 
   /**
    * Split criteria into distinct topics (comma / semicolon / newline / ideographic
@@ -213,8 +225,19 @@
       segment.split(EXCEPTION_SPLIT).forEach((piece, index) => {
         const prefixed = piece.match(EXCEPTION_PREFIX);
         const cleanPiece = piece.replace(/^[:(]\s*|\s*[\):]$/g, '').trim();
-        if (index === 0 && !prefixed) push(hide, seenHide, cleanPiece);
-        else push(except, seenExcept, prefixed ? prefixed[1].replace(/\s*[\):]$/g, '').trim() : cleanPiece);
+        if (index === 0 && !prefixed) {
+          const scoped = cleanPiece.match(SCOPED_EXCLUSION_RE);
+          if (scoped) {
+            const baseTopic = scoped[1].trim();
+            const excludedPart = scoped[2].replace(/\s*[\):]$/g, '').trim();
+            push(hide, seenHide, baseTopic);
+            if (excludedPart) push(except, seenExcept, `${baseTopic} ${excludedPart}`);
+          } else {
+            push(hide, seenHide, cleanPiece);
+          }
+        } else {
+          push(except, seenExcept, prefixed ? prefixed[1].replace(/\s*[\):]$/g, '').trim() : cleanPiece);
+        }
       });
     });
     return { hide, except };

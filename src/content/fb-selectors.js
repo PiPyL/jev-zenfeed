@@ -119,10 +119,12 @@ window.JevFB = window.JevFB || {};
 
   /**
    * Query all existing post units currently on page
+   * @param {Document|Element} [root=document]
+   * @param {boolean} [ignoreRoute=false] true during workshop benchmark collection on any FB page
    * @returns {HTMLElement[]}
    */
-  JevFB.getPostsWithin = function(root = document) {
-    if (!JevFB.isNewsFeedRoute()) return [];
+  JevFB.getPostsWithin = function(root = document, ignoreRoute = false) {
+    if (!ignoreRoute && !JevFB.isNewsFeedRoute()) return [];
     const found = new Set();
     const queryAll = (selector) => {
       const matches = [];

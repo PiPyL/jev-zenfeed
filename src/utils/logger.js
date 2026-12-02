@@ -79,7 +79,7 @@ const LEVELS = new Set(['info', 'success', 'warn', 'error', 'ai']);
 function sanitizeParams(params) {
   const out = {};
   if (params && typeof params === 'object') {
-    Object.keys(params).slice(0, 8).forEach((k) => {
+    Object.keys(params).slice(0, 12).forEach((k) => {
       const v = params[k];
       if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
       else if (typeof v === 'string') out[k] = v.slice(0, 200);
@@ -88,11 +88,25 @@ function sanitizeParams(params) {
   return out;
 }
 
-function buildLogItem({ level = 'info', tag = 'INFO', message = '', details = null, key = null, params = null }) {
+function sanitizeMeta(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const out = {};
+  let count = 0;
+  for (const k of Object.keys(meta).slice(0, 16)) {
+    const v = meta[k];
+    if (typeof v === 'number' && Number.isFinite(v)) { out[k] = v; count++; }
+    else if (typeof v === 'boolean') { out[k] = v; count++; }
+    else if (typeof v === 'string') { out[k] = v.slice(0, 120); count++; }
+  }
+  return count > 0 ? out : null;
+}
+
+function buildLogItem({ level = 'info', tag = 'INFO', message = '', details = null, key = null, params = null, meta = null }) {
   const safeLevel = LEVELS.has(level) ? level : 'info';
   const i18n = self.__jevI18n;
   const validKey = typeof key === 'string' && i18n && Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key);
   const safeParams = validKey ? sanitizeParams(params) : null;
+  const safeMeta = sanitizeMeta(meta);
   if (validKey) message = i18n.t('en', key, safeParams);
   const logItem = {
     id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -104,6 +118,7 @@ function buildLogItem({ level = 'info', tag = 'INFO', message = '', details = nu
     details: details ? (typeof details === 'object' ? JSON.stringify(details) : String(details)) : null
   };
   if (validKey) { logItem.key = key; logItem.params = safeParams; }
+  if (safeMeta) { logItem.meta = safeMeta; }
 
   const prefix = `[Jev ${logItem.tag}]`;
   const out = safeLevel === 'error' ? console.error : safeLevel === 'warn' ? console.warn : console.log;
@@ -137,7 +152,10 @@ async function flushLogs(batch) {
 export async function getLogs() {
   try {
     await flushChain; // include entries already on their way to storage
-    return (await loadLogs()).slice();
+    const stored = await loadLogs();
+    if (pending.length === 0) return stored.slice();
+    const unflushed = pending.map(b => b.logItem).reverse();
+    return unflushed.concat(stored).slice(0, MAX_LOGS);
   } catch (err) {
     console.error('Failed to read logs:', err);
     return [];

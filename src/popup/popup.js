@@ -17,6 +17,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const whitelistCriteriaInput = document.getElementById('whitelistCriteria');
   const criteriaStatus = document.getElementById('criteriaStatus');
   const btnApplyCriteria = document.getElementById('btnApplyCriteria');
+  const compiledPolicyBox = document.getElementById('compiledPolicyBox');
+  const compiledPolicySummary = document.getElementById('compiledPolicySummary');
+  const btnToggleCompiledPreview = document.getElementById('btnToggleCompiledPreview');
+  const btnToggleCompiledMode = document.getElementById('btnToggleCompiledMode');
+  const compiledPolicyDetails = document.getElementById('compiledPolicyDetails');
   const confidenceSlider = document.getElementById('confidenceThreshold');
   const thresholdDisplay = document.getElementById('thresholdDisplay');
   const hideModeSelect = document.getElementById('hideMode');
@@ -62,8 +67,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   const logsContainer = document.getElementById('logsContainer');
   const filterPills = document.querySelectorAll('.log-filter-pills .pill');
 
+  // Workshop Model Switcher & Benchmark Elements
+  const modeChips = document.getElementById('modeChips');
+  const activeModeBadge = document.getElementById('activeModeBadge');
+  const modeActiveHint = document.getElementById('modeActiveHint');
+  const benchmarkList = document.getElementById('benchmarkList');
+  const benchmarkStatusBar = document.getElementById('benchmarkStatusBar');
+  const benchmarkJudgeSummary = document.getElementById('benchmarkJudgeSummary');
+  const benchmarkProgressWrap = document.getElementById('benchmarkProgressWrap');
+  const benchmarkProgressFill = document.getElementById('benchmarkProgressFill');
+  const benchmarkProgressText = document.getElementById('benchmarkProgressText');
+  const judgeModelSelect = document.getElementById('judgeModelSelect');
+  const btnResetBenchmark = document.getElementById('btnResetBenchmark');
+  const btnRunHeadToHead = document.getElementById('btnRunHeadToHead');
+  const btnRunHeadToHeadText = document.getElementById('btnRunHeadToHeadText');
+
   let activeLogFilter = 'all';
   let cachedLogs = [];
+  let cachedBenchmark = {};
+  let cachedBenchmarkMeta = null;
+  let activeProcessingMode = 'jev';
+  let activeJudgeModel = 'google/gemini-4-neon';
+  let isRunningHeadToHead = false;
 
   // F14: single source of defaults (src/utils/settings-defaults.js)
   const { DEFAULT_SETTINGS, criteriaFingerprint, PROFILE_SETTING_KEYS, getPlatformProfile, resolvePlatformSettings } = window.JevFB;
@@ -161,7 +186,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     applyPresetChips();
     updateChips();
     updateCriteriaStatusText();
+    renderCompiledPolicyBox();
     apiStatusBadge.textContent = t(apiBadgeKey);
+    renderModeChrome();
+    renderJudgeChoices();
+    renderBenchmark();
     renderLogs();
   }
 
@@ -239,9 +268,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   let endpointTouched = false;
 
   renderProviderChoices();
+  renderModeChoices();
 
   let keyMap = { openrouter: '', typesafe: '', custom: '' };
-  const { keySlot, normalizeKeyMap } = self.__jevProviders;
+  const {
+    keySlot,
+    normalizeKeyMap,
+    PROCESSING_MODES,
+    JUDGE_MODELS,
+    resolveProcessingMode,
+    resolveJudgeModel,
+    effectiveApiUrl,
+    activeModelId,
+    formatCostUsd
+  } = self.__jevProviders;
   const slotFor = (url) => keySlot(url || DEFAULT_SETTINGS.apiUrl);
   function rememberFieldKey(url) {
     keyMap[slotFor(url)] = apiKeyInput.value.trim();
@@ -274,6 +314,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Global fields — the same for every scope (key/endpoint/language are
     // deliberately NOT part of a platform profile).
+    activeProcessingMode = resolveProcessingMode(raw.processingMode).id;
+    activeJudgeModel = resolveJudgeModel(raw.benchmarkJudgeModel).id;
     if (!endpointTouched) {
       apiUrlInput.value = raw.apiUrl || DEFAULT_SETTINGS.apiUrl;
       apiKeyInput.value = keyMap[slotFor(apiUrlInput.value)] || '';
@@ -285,6 +327,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     applyI18n();
     updateStatsDisplay(raw.stats);
     mergeSessionStats();
+    loadBenchmarkStats();
 
     if (apiKeyInput.value.trim()) {
       setApiBadge('badgeSaved', 'badge badge-success');
@@ -405,6 +448,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     savedCriteria = v.filterCriteria;
     savedWhitelist = v.whitelistCriteria || '';
     updateCriteriaState();
+    renderCompiledPolicyBox();
   }
 
   /** Switch scope, parking the current scope's unsaved criteria draft first. */
@@ -680,6 +724,128 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateChips();
   }
 
+  let isCompilingCriteria = false;
+  let compiledDetailsExpanded = false;
+
+  function currentCompiledEntry() {
+    if (!raw || !raw.compiledPolicies || typeof raw.compiledPolicies !== 'object') return null;
+    const fp = criteriaFingerprint(savedCriteria, savedWhitelist);
+    return fp ? (raw.compiledPolicies[fp] || null) : null;
+  }
+
+  function renderCompiledPolicyBox() {
+    if (!compiledPolicyBox || !compiledPolicySummary || !btnToggleCompiledPreview || !btnToggleCompiledMode || !compiledPolicyDetails) return;
+    if (!savedCriteria || !savedCriteria.trim()) {
+      compiledPolicyBox.classList.add('hidden');
+      return;
+    }
+    compiledPolicyBox.classList.remove('hidden');
+
+    if (isCompilingCriteria) {
+      compiledPolicyBox.classList.remove('is-raw');
+      compiledPolicySummary.textContent = t('compiledCompiling');
+      btnToggleCompiledPreview.classList.add('hidden');
+      btnToggleCompiledMode.classList.add('hidden');
+      compiledPolicyDetails.classList.add('hidden');
+      return;
+    }
+
+    const entry = currentCompiledEntry();
+    const isActive = Boolean(entry && !entry.disabled && Array.isArray(entry.hideTopics) && entry.hideTopics.length > 0);
+    btnToggleCompiledMode.classList.remove('hidden');
+    btnToggleCompiledMode.disabled = isScopeLocked();
+
+    if (isActive) {
+      compiledPolicyBox.classList.remove('is-raw');
+      const hideCount = entry.hideTopics.length;
+      const keepCount = Array.isArray(entry.keepExceptions) ? entry.keepExceptions.length : 0;
+      compiledPolicySummary.textContent = entry.source === 'ai'
+        ? t('compiledSummaryAi', { hide: hideCount, keep: keepCount })
+        : t('compiledSummaryLocal', { hide: hideCount, keep: keepCount });
+      btnToggleCompiledPreview.classList.remove('hidden');
+      btnToggleCompiledPreview.textContent = compiledDetailsExpanded ? t('compiledBtnHide') : t('compiledBtnShow');
+      btnToggleCompiledMode.textContent = t('compiledBtnUseRaw');
+
+      compiledPolicyDetails.classList.toggle('hidden', !compiledDetailsExpanded);
+      if (compiledDetailsExpanded) {
+        const hideTags = entry.hideTopics.map((item) => `<span class="compiled-tag">${escapeHtml(item)}</span>`).join('');
+        const keepTags = (entry.keepExceptions || []).length > 0
+          ? `
+            <div class="compiled-section-title">${escapeHtml(t('compiledKeepTitle'))}</div>
+            <div class="compiled-tag-list">${entry.keepExceptions.map((item) => `<span class="compiled-tag is-keep">${escapeHtml(item)}</span>`).join('')}</div>
+          `
+          : '';
+        const rubricHtml = entry.rubricTrue
+          ? `<div class="compiled-rubric"><strong>✓</strong> ${escapeHtml(entry.rubricTrue)}<br><strong>✗</strong> ${escapeHtml(entry.rubricFalse || '')}</div>`
+          : '';
+        compiledPolicyDetails.innerHTML = `
+          <div class="compiled-section-title">${escapeHtml(t('compiledHideTitle'))}</div>
+          <div class="compiled-tag-list">${hideTags}</div>
+          ${keepTags}
+          ${rubricHtml}
+        `;
+      }
+    } else {
+      compiledPolicyBox.classList.add('is-raw');
+      compiledPolicySummary.textContent = entry?.disabled ? t('compiledSummaryRaw') : t('compiledSummaryNotYet');
+      btnToggleCompiledPreview.classList.add('hidden');
+      btnToggleCompiledMode.textContent = t('compiledBtnOptimize');
+      compiledPolicyDetails.classList.add('hidden');
+    }
+  }
+
+  async function compileCurrentCriteria(criteriaVal, whitelistVal) {
+    if (!criteriaVal || !criteriaVal.trim() || isCompilingCriteria) return;
+    isCompilingCriteria = true;
+    renderCompiledPolicyBox();
+    try {
+      const res = await chrome.runtime.sendMessage({
+        action: 'COMPILE_CRITERIA',
+        filterCriteria: criteriaVal,
+        whitelistCriteria: whitelistVal
+      });
+      if (res && res.policy && res.fingerprint) {
+        if (raw) {
+          raw.compiledPolicies = { ...(raw.compiledPolicies || {}), [res.fingerprint]: { ...res.policy, disabled: false } };
+        }
+        if (res.policy.source === 'ai') {
+          showToast(t('toastCriteriaCompiled', { hide: res.policy.hideTopics.length, keep: (res.policy.keepExceptions || []).length }));
+        }
+      }
+    } catch (_) {
+      // Safe fallback: raw criteria already saved
+    } finally {
+      isCompilingCriteria = false;
+      renderCompiledPolicyBox();
+    }
+  }
+
+  if (btnToggleCompiledPreview) {
+    btnToggleCompiledPreview.addEventListener('click', () => {
+      compiledDetailsExpanded = !compiledDetailsExpanded;
+      renderCompiledPolicyBox();
+    });
+  }
+
+  if (btnToggleCompiledMode) {
+    btnToggleCompiledMode.addEventListener('click', async () => {
+      const fp = criteriaFingerprint(savedCriteria, savedWhitelist);
+      if (!fp || !raw) return;
+      const entry = currentCompiledEntry();
+      const isActive = Boolean(entry && !entry.disabled && Array.isArray(entry.hideTopics) && entry.hideTopics.length > 0);
+      if (isActive) {
+        const nextMap = { ...(raw.compiledPolicies || {}), [fp]: { ...entry, disabled: true } };
+        if (await save({ compiledPolicies: nextMap }, t('toastCriteriaUseRaw'))) {
+          raw.compiledPolicies = nextMap;
+          compiledDetailsExpanded = false;
+          renderCompiledPolicyBox();
+        }
+      } else {
+        await compileCurrentCriteria(savedCriteria, savedWhitelist);
+      }
+    });
+  }
+
   async function applyCriteria() {
     if (!isCriteriaDirty()) return;
     const value = filterCriteriaInput.value.trim();
@@ -688,6 +854,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       savedCriteria = value;
       savedWhitelist = wlValue;
       renderScopeUI(); // refresh the "criteria match Common" line on a platform scope
+      if (value) {
+        const fp = criteriaFingerprint(value, wlValue);
+        const existing = raw?.compiledPolicies?.[fp];
+        if (!existing || existing.disabled) {
+          compileCurrentCriteria(value, wlValue);
+        }
+      }
     }
   }
 
@@ -745,6 +918,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   apiKeyInput.addEventListener('input', () => {
     renderProviderChrome();
+    renderModeChrome();
   });
 
   // Saved when the field is committed (blur / Enter), not per keystroke
@@ -768,6 +942,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (ok) {
         savedApiKey = key;
         savedApiUrl = url;
+        renderModeChrome();
       }
     });
   });
@@ -967,7 +1142,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         savedApiKey = key;
         savedApiUrl = url;
       }
-      const response = await chrome.runtime.sendMessage({ action: 'TEST_API_KEY', apiKey: key, apiUrl: url, lang: currentLang });
+      const probeMode = self.__jevProviders.resolveProvider(url).id === 'typesafe' ? 'jev' : activeProcessingMode;
+      const response = await chrome.runtime.sendMessage({
+        action: 'TEST_API_KEY',
+        apiKey: key,
+        apiUrl: url,
+        lang: currentLang,
+        processingMode: probeMode
+      });
 
       if (response && response.success) {
         setApiBadge('badgeConnGood', 'badge badge-success');
@@ -1008,6 +1190,422 @@ document.addEventListener('DOMContentLoaded', async () => {
     textEl.textContent = t('btnClearCache');
   }
 
+  // ==================== WORKSHOP MODEL SWITCHER & BENCHMARK ====================
+
+  function renderModeChoices() {
+    if (!modeChips || !self.__jevProviders) return;
+    modeChips.replaceChildren();
+    self.__jevProviders.PROCESSING_MODES.forEach((mode) => {
+      const label = document.createElement('label');
+      label.className = `mode-option ${mode.kind === 'decision' ? 'is-decision' : 'is-llm'}`;
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'zenProcessingMode';
+      input.value = mode.id;
+
+      const title = document.createElement('span');
+      title.className = 'mode-option-title';
+      title.textContent = mode.kind === 'decision' ? `⚡ ${mode.label}` : mode.label;
+
+      const sub = document.createElement('span');
+      sub.className = 'mode-option-sub';
+      sub.textContent = mode.kind === 'decision'
+        ? `System One · $${mode.promptPerM}/M in`
+        : `No think · $${mode.promptPerM}/$${mode.completionPerM}M`;
+
+      label.append(input, title, sub);
+      input.addEventListener('change', () => {
+        if (input.checked) selectProcessingMode(mode);
+      });
+      modeChips.append(label);
+    });
+  }
+
+  function renderModeChrome() {
+    if (!modeChips || !activeModeBadge || !modeActiveHint) return;
+    const mode = resolveProcessingMode(activeProcessingMode);
+    modeChips.querySelectorAll('input[name="zenProcessingMode"]').forEach((input) => {
+      input.checked = input.value === mode.id;
+    });
+    activeModeBadge.textContent = t(mode.badgeKey);
+    activeModeBadge.className = `badge ${mode.kind === 'decision' ? 'badge-mode-decision' : 'badge-mode-llm'}`;
+
+    const url = currentApiUrl();
+    const targetUrl = effectiveApiUrl(url, mode.id);
+    const modelName = activeModelId(url, mode.id);
+    const targetKey = keyMap[slotFor(targetUrl)] || (slotFor(targetUrl) === slotFor(url) ? apiKeyInput.value.trim() : '');
+    const missingOrKey = mode.kind === 'llm' && !targetKey;
+
+    modeActiveHint.classList.toggle('is-warning', missingOrKey);
+    if (missingOrKey) {
+      modeActiveHint.textContent = t('modeHintNeedOpenRouterKey', { model: mode.label });
+    } else if (mode.kind === 'decision') {
+      modeActiveHint.textContent = t('modeHintDecision', { model: modelName });
+    } else {
+      modeActiveHint.textContent = t('modeHintLlm', { model: modelName });
+    }
+  }
+
+  function selectProcessingMode(mode) {
+    const prevMode = activeProcessingMode;
+    activeProcessingMode = mode.id;
+    const targetUrl = effectiveApiUrl(currentApiUrl(), mode.id);
+    const permissionPromise = ensureHostPermission(targetUrl);
+    renderModeChrome();
+    renderBenchmark();
+    permissionPromise.then(async (granted) => {
+      if (!granted) {
+        activeProcessingMode = prevMode;
+        renderModeChrome();
+        renderBenchmark();
+        let host = targetUrl;
+        try { host = new URL(targetUrl).hostname; } catch (_) {}
+        showToast(t('errPermissionMissing', { host }), true);
+        return;
+      }
+      if (await save({ processingMode: mode.id }, t('toastModeSwitched', { model: mode.label }))) {
+        if (raw) raw.processingMode = mode.id;
+      }
+    });
+  }
+
+  async function loadBenchmarkStats() {
+    if (!benchmarkList) return;
+    try {
+      const data = await chrome.runtime.sendMessage({ action: 'GET_BENCHMARK_STATS' });
+      if (data && typeof data === 'object') {
+        const { __meta, ...stats } = data;
+        cachedBenchmark = stats;
+        cachedBenchmarkMeta = __meta || null;
+        renderBenchmark();
+      }
+    } catch (_) {}
+  }
+
+  const formatEstCost = (usd, estimated) => `${estimated ? '~' : ''}${formatCostUsd(usd || 0)}`;
+
+  function effectiveP50PerPost(stat) {
+    if (!stat) return 0;
+    if (Number.isFinite(stat.p50PerPostMs) && stat.p50PerPostMs > 0) return stat.p50PerPostMs;
+    if (stat.posts > 0) return Math.round(stat.totalMs / stat.posts);
+    return stat.calls > 0 ? Math.round(stat.totalMs / stat.calls) : 0;
+  }
+
+  function renderJudgeChoices() {
+    if (!judgeModelSelect || !Array.isArray(JUDGE_MODELS)) return;
+    judgeModelSelect.replaceChildren();
+    JUDGE_MODELS.forEach((judge) => {
+      const opt = document.createElement('option');
+      opt.value = judge.id;
+      opt.textContent = judge.id === 'none' ? t('benchJudgeOff') : judge.label;
+      judgeModelSelect.appendChild(opt);
+    });
+    judgeModelSelect.value = resolveJudgeModel(activeJudgeModel).id;
+  }
+
+  if (judgeModelSelect) {
+    judgeModelSelect.addEventListener('change', () => {
+      activeJudgeModel = resolveJudgeModel(judgeModelSelect.value).id;
+      save({ benchmarkJudgeModel: activeJudgeModel });
+    });
+  }
+
+  function isBenchmarkActive() {
+    return isRunningHeadToHead || Boolean(cachedBenchmarkMeta && cachedBenchmarkMeta.running);
+  }
+
+  function syncHeadToHeadButton() {
+    if (!btnRunHeadToHead) return;
+    const running = isBenchmarkActive();
+    btnRunHeadToHead.classList.toggle('is-running', running);
+    btnRunHeadToHead.disabled = false;
+    if (judgeModelSelect) judgeModelSelect.disabled = running;
+    if (btnRunHeadToHeadText) {
+      btnRunHeadToHeadText.textContent = running ? t('benchStopH2h') : t('benchRunH2h');
+    }
+  }
+
+  function renderBenchmarkStatus(rows) {
+    syncHeadToHeadButton();
+    const meta = cachedBenchmarkMeta;
+    const running = Boolean(meta && meta.running);
+
+    if (benchmarkProgressWrap && benchmarkProgressFill && benchmarkProgressText) {
+      benchmarkProgressWrap.classList.toggle('hidden', !running);
+      if (running) {
+        if (meta.phase === 'collecting') {
+          const collected = Math.max(0, Number(meta.collected) || 0);
+          const target = Math.max(1, Number(meta.target) || 30);
+          const pct = Math.min(100, Math.round((collected / target) * 100));
+          benchmarkProgressFill.style.width = `${Math.max(4, pct)}%`;
+          benchmarkProgressText.textContent = t('benchProgressCollecting', { collected, target });
+        } else if (meta.phase === 'judging') {
+          const done = Math.max(0, Number(meta.completedBatches) || 0);
+          const total = Math.max(1, Number(meta.totalBatches) || 1);
+          const pct = Math.min(100, Math.round((done / total) * 100));
+          benchmarkProgressFill.style.width = `${Math.max(8, pct)}%`;
+          benchmarkProgressText.textContent = t('benchProgressJudging', {
+            judge: meta.currentModel || '',
+            batch: meta.batchIndex || 1,
+            batches: meta.judgeBatches || 3,
+            done,
+            total
+          });
+        } else {
+          const done = Math.max(0, Number(meta.completedBatches) || 0);
+          const total = Math.max(1, Number(meta.totalBatches) || 1);
+          const pct = Math.min(100, Math.round((done / total) * 100));
+          benchmarkProgressFill.style.width = `${Math.max(6, pct)}%`;
+          benchmarkProgressText.textContent = t('benchProgressEvaluating', {
+            model: meta.currentModel || '',
+            posts: meta.postCount || 30,
+            batch: meta.batchIndex || 1,
+            batches: meta.batchesPerModel || 1,
+            done,
+            total
+          });
+        }
+      }
+    }
+
+    if (benchmarkJudgeSummary) {
+      const judge = !running && meta && meta.judge && meta.judge.judgedPosts > 0 ? meta.judge : null;
+      benchmarkJudgeSummary.classList.toggle('hidden', !judge);
+      if (judge) {
+        const jCost = formatEstCost(judge.costUsd, judge.costEstimated);
+        const sec = (judge.ms / 1000).toFixed(1);
+        benchmarkJudgeSummary.textContent = t('benchJudgeSummary', {
+          judge: judge.label,
+          hidden: judge.judgeHidden,
+          posts: judge.judgedPosts,
+          cost: jCost,
+          sec
+        });
+      }
+    }
+
+    if (!benchmarkStatusBar) return;
+    if (running) {
+      benchmarkStatusBar.classList.add('hidden');
+      benchmarkStatusBar.textContent = '';
+      return;
+    }
+    if (meta?.phase === 'error' && meta.errorCode) {
+      benchmarkStatusBar.classList.remove('hidden', 'is-h2h');
+      benchmarkStatusBar.classList.add('is-warn');
+      const errKey = meta.errorCode === 'no_facebook_tab'
+        ? 'toastH2hNeedFacebook'
+        : (meta.errorCode === 'no_posts_collected' ? 'toastH2hNoPosts' : 'toastH2hNoKey');
+      benchmarkStatusBar.textContent = t(errKey);
+      return;
+    }
+    if (rows.length === 0) {
+      benchmarkStatusBar.classList.add('hidden');
+      benchmarkStatusBar.textContent = '';
+      return;
+    }
+    benchmarkStatusBar.classList.remove('hidden', 'is-h2h', 'is-warn');
+    if (meta?.phase === 'cancelled') {
+      benchmarkStatusBar.classList.add('is-warn');
+      benchmarkStatusBar.textContent = t('benchStatusCancelled');
+    } else if (meta?.kind === 'head-to-head') {
+      const expectedPosts = Number(meta.postCount) || 0;
+      const hasIncomplete = expectedPosts > 0 && rows.some(({ stat }) => (stat.posts || 0) < expectedPosts);
+      if (hasIncomplete) {
+        benchmarkStatusBar.classList.add('is-warn');
+        benchmarkStatusBar.textContent = t('benchStatusIncomplete', { n: expectedPosts });
+      } else {
+        benchmarkStatusBar.classList.add('is-h2h');
+        benchmarkStatusBar.textContent = t('benchStatusH2h', {
+          n: expectedPosts || 30,
+          source: t('benchSourceFeed')
+        });
+      }
+    } else if (meta?.contextChanged) {
+      benchmarkStatusBar.classList.add('is-warn');
+      benchmarkStatusBar.textContent = t('benchStatusContextChanged');
+    } else {
+      benchmarkStatusBar.textContent = t('benchStatusLiveHint');
+    }
+  }
+
+  function renderBenchmark() {
+    if (!benchmarkList) return;
+    const rows = PROCESSING_MODES
+      .map((mode) => ({ mode, stat: cachedBenchmark[mode.id] }))
+      .filter((entry) => entry.stat && ((entry.stat.calls || 0) > 0 || (entry.stat.failedCalls || 0) > 0));
+
+    renderBenchmarkStatus(rows);
+
+    if (rows.length === 0) {
+      benchmarkList.innerHTML = `<div class="benchmark-empty">${escapeHtml(t('benchEmpty'))}</div>`;
+      return;
+    }
+
+    const jevStat = cachedBenchmark.jev;
+    const jevPerPostMs = jevStat && jevStat.calls > 0 ? effectiveP50PerPost(jevStat) : null;
+    const jevCostPer1k = jevStat && jevStat.posts > 0 ? (jevStat.totalCostUsd / jevStat.posts) * 1000 : null;
+    const expectedH2hPosts = cachedBenchmarkMeta?.kind === 'head-to-head' && !isBenchmarkActive()
+      ? (Number(cachedBenchmarkMeta.postCount) || 0)
+      : 0;
+
+    benchmarkList.innerHTML = rows.map(({ mode, stat }) => {
+      const avgMs = stat.calls > 0 ? Math.round(stat.totalMs / stat.calls) : 0;
+      const p50Ms = Number.isFinite(stat.p50Ms) && stat.p50Ms > 0 ? stat.p50Ms : avgMs;
+      const p50PerPost = effectiveP50PerPost(stat);
+      const isEstimated = (stat.estimatedCostCalls || 0) > 0 || (stat.costEstimated === true && (stat.exactCostCalls || 0) === 0);
+      const totalCostStr = formatEstCost(stat.totalCostUsd, isEstimated);
+      const per1k = stat.posts > 0 ? (stat.totalCostUsd / stat.posts) * 1000 : 0;
+      const per1kStr = formatEstCost(per1k, isEstimated);
+
+      let speedBadgeHtml = '';
+      let costBadgeHtml = '';
+      const partialBadgeHtml = expectedH2hPosts > 0 && (stat.posts || 0) < expectedH2hPosts
+        ? `<span class="bench-ratio is-pricier">${escapeHtml(t('benchPartialBadge', { posts: stat.posts || 0, total: expectedH2hPosts }))}</span>`
+        : '';
+      if (mode.id === 'jev') {
+        speedBadgeHtml = `<span class="bench-ratio is-baseline">${escapeHtml(t('benchBaseline'))}</span>`;
+      } else {
+        if (jevPerPostMs && jevPerPostMs > 0 && p50PerPost > 0) {
+          const ratio = p50PerPost / jevPerPostMs;
+          if (ratio >= 1.15) {
+            speedBadgeHtml = `<span class="bench-ratio is-slower">${escapeHtml(t('benchSlower', { x: ratio.toFixed(1) }))}</span>`;
+          } else if (ratio <= 0.85) {
+            speedBadgeHtml = `<span class="bench-ratio is-faster">${escapeHtml(t('benchFaster', { x: (1 / Math.max(ratio, 0.01)).toFixed(1) }))}</span>`;
+          }
+        }
+        if (jevCostPer1k && jevCostPer1k > 0 && per1k > 0) {
+          const costRatio = per1k / jevCostPer1k;
+          if (costRatio >= 1.2) {
+            costBadgeHtml = `<span class="bench-ratio is-pricier">${escapeHtml(t('benchCostMore', { x: costRatio.toFixed(1) }))}</span>`;
+          }
+        }
+      }
+
+      const js = stat.judgeScore && stat.judgeScore.compared > 0 ? stat.judgeScore : null;
+      let accBadgeHtml = '';
+      let judgeLineHtml = '';
+      if (js) {
+        const accClass = js.accuracy >= 90 ? 'is-acc-high' : (js.accuracy >= 80 ? 'is-acc-mid' : 'is-acc-low');
+        accBadgeHtml = `<span class="bench-ratio ${accClass}">🎯 ${js.accuracy}%</span>`;
+        const missingPart = (js.missing || 0) > 0
+          ? escapeHtml(t('benchJudgeMissingPart', { missing: js.missing }))
+          : '';
+        judgeLineHtml = `<div class="bench-judge-line">${escapeHtml(t('benchJudgeScoreLine', {
+          correct: js.correct,
+          compared: js.compared,
+          acc: js.accuracy,
+          f1: js.f1,
+          fp: js.fp,
+          fn: js.fn
+        }))}${missingPart}</div>`;
+      }
+
+      const rangePart = stat.calls > 1 && Number.isFinite(stat.minMs)
+        ? ` · ${stat.minMs}–${stat.maxMs}ms`
+        : '';
+      const failPart = (stat.failedCalls || 0) > 0 ? ` · ${escapeHtml(t('benchErrors', { n: stat.failedCalls }))}` : '';
+      const errTitleAttr = stat.lastErrorReason ? ` title="${escapeHtml(stat.lastErrorReason)}"` : '';
+      const isActive = mode.id === activeProcessingMode;
+      const kindClass = mode.kind === 'decision' ? 'is-decision' : 'is-llm';
+      return `
+        <div class="bench-row ${kindClass}${isActive ? ' is-active' : ''}">
+          <div class="bench-row-top">
+            <span class="bench-model-name">
+              ${isActive ? '<span class="bench-active-dot" aria-hidden="true"></span>' : ''}
+              ${escapeHtml(mode.shortLabel)}
+            </span>
+            <span class="bench-badges">${partialBadgeHtml}${accBadgeHtml}${speedBadgeHtml}${costBadgeHtml}</span>
+          </div>
+          <div class="bench-metrics-grid">
+            <span class="bench-speed">⚡ p50 ${p50Ms}ms (${escapeHtml(t('benchPerPost', { ms: p50PerPost }))})${escapeHtml(rangePart)}</span>
+            <span class="bench-cost">💰 ${escapeHtml(totalCostStr)} (${escapeHtml(t('benchPer1k', { cost: per1kStr }))})</span>
+          </div>
+          ${judgeLineHtml}
+          <div class="bench-sub"${errTitleAttr}>
+            ${escapeHtml(t('benchCallsPosts', { calls: stat.calls, posts: stat.posts }))} · ${escapeHtml(t('benchHiddenRatio', { hidden: stat.hidden || 0, posts: stat.posts }))}${failPart} · ${stat.promptTokens.toLocaleString()} in / ${stat.completionTokens.toLocaleString()} out
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  if (btnRunHeadToHead) {
+    btnRunHeadToHead.addEventListener('click', () => {
+      if (isBenchmarkActive()) {
+        chrome.runtime.sendMessage({ action: 'CANCEL_HEAD_TO_HEAD_BENCHMARK' }).catch(() => null);
+        isRunningHeadToHead = false;
+        showToast(t('toastH2hCancelled'));
+        syncHeadToHeadButton();
+        return;
+      }
+      // Request OpenRouter host permission synchronously inside user gesture so
+      // all 3 LLM modes can execute cleanly during the 30-post benchmark.
+      const orUrl = self.__jevProviders.PROVIDERS.find((p) => p.id === 'openrouter').apiUrl;
+      const permPromise = ensureHostPermission(orUrl);
+      isRunningHeadToHead = true;
+      cachedBenchmarkMeta = {
+        kind: 'head-to-head',
+        source: 'facebook-scroll',
+        running: true,
+        phase: 'collecting',
+        collected: 0,
+        target: 30
+      };
+      renderBenchmark();
+
+      permPromise.then(async () => {
+        try {
+          const res = await chrome.runtime.sendMessage({
+            action: 'RUN_HEAD_TO_HEAD_BENCHMARK',
+            targetCount: 30,
+            judgeModel: activeJudgeModel
+          });
+          if (res && res.stats) {
+            cachedBenchmark = res.stats;
+            cachedBenchmarkMeta = res.meta || null;
+          } else if (res && !res.success) {
+            cachedBenchmarkMeta = {
+              kind: 'head-to-head',
+              running: false,
+              phase: res.errorCode === 'cancelled' ? 'cancelled' : 'error',
+              errorCode: res.errorCode || 'missing_key'
+            };
+          }
+          if (res && res.success) {
+            const ran = (res.outcomes || []).filter((o) => !o.skipped && !o.failed).length;
+            showToast(res.cancelled
+              ? t('toastH2hCancelled')
+              : t('toastH2hDone', { n: ran, posts: res.postCount || 30 }));
+          } else if (res && res.errorCode === 'no_facebook_tab') {
+            showToast(t('toastH2hNeedFacebook'), true);
+          } else if (res && res.errorCode === 'no_posts_collected') {
+            showToast(t('toastH2hNoPosts'), true);
+          } else if (res && res.errorCode === 'cancelled') {
+            showToast(t('toastH2hCancelled'));
+          } else {
+            showToast(t('toastH2hNoKey'), true);
+          }
+        } catch (_) {
+          showToast(t('toastH2hNoKey'), true);
+        } finally {
+          isRunningHeadToHead = false;
+          renderBenchmark();
+        }
+      });
+    });
+  }
+
+  if (btnResetBenchmark) {
+    btnResetBenchmark.addEventListener('click', async () => {
+      await chrome.runtime.sendMessage({ action: 'RESET_BENCHMARK_STATS' }).catch(() => null);
+      cachedBenchmark = {};
+      cachedBenchmarkMeta = null;
+      renderBenchmark();
+      showToast(t('toastBenchmarkReset'));
+    });
+  }
+
   // ==================== LIVE LOGS ====================
 
   async function loadLiveLogs() {
@@ -1039,13 +1637,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function logEntryHtml(log) {
     const levelClass = `level-${LOG_LEVELS.has(log.level) ? log.level : 'info'}`;
+    const meta = log.meta && typeof log.meta === 'object' ? log.meta : null;
+    const kindClass = meta && meta.kind ? ` kind-${meta.kind === 'llm' ? 'llm' : 'decision'}` : '';
+    let metricsHtml = '';
+    if (meta && Number.isFinite(meta.ms)) {
+      const speedClass = meta.ms < 400 ? 'speed-fast' : (meta.ms < 1500 ? 'speed-slow' : 'speed-very-slow');
+      const costStr = formatEstCost(meta.costUsd, meta.costEstimated);
+      const msPerPostPart = Number.isFinite(meta.msPerPost) ? ` (${meta.msPerPost}ms/p)` : '';
+      const tokPart = `${(meta.promptTokens || 0).toLocaleString()} in / ${(meta.completionTokens || 0).toLocaleString()} out`;
+      metricsHtml = `
+        <div class="log-metrics-bar">
+          <span class="log-metric-chip ${speedClass}">⚡ ${meta.ms}ms${escapeHtml(msPerPostPart)}</span>
+          <span class="log-metric-chip cost-chip">💰 ${escapeHtml(costStr)}</span>
+          <span class="log-metric-chip tok-chip">🔢 ${escapeHtml(tokPart)}</span>
+        </div>
+      `;
+    }
     return `
-      <div class="log-entry ${levelClass}">
+      <div class="log-entry ${levelClass}${kindClass}">
         <div class="log-entry-header">
           <span class="log-time">${escapeHtml(log.time || '')}</span>
           <span class="log-tag-badge">${escapeHtml(log.tag || 'INFO')}</span>
         </div>
         <div class="log-text">${escapeHtml(logText(log))}</div>
+        ${metricsHtml}
       </div>
     `;
   }
@@ -1126,10 +1741,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Live statistics: a change in either layer re-merges the sum
+  // Live statistics & benchmark table: a change in either layer refreshes live
   chrome.storage.onChanged.addListener((changes, area) => {
-    if ((area === 'local' || area === 'session') && changes.stats) {
-      mergeSessionStats();
+    if (area === 'local' || area === 'session') {
+      if (changes.stats) mergeSessionStats();
+      if (changes.benchmarkStats || changes.benchmarkMeta) {
+        if (changes.benchmarkStats) cachedBenchmark = changes.benchmarkStats.newValue || {};
+        if (changes.benchmarkMeta) cachedBenchmarkMeta = changes.benchmarkMeta.newValue || null;
+        renderBenchmark();
+      }
+    }
+    if (area === 'local' && changes.compiledPolicies) {
+      if (raw) raw.compiledPolicies = changes.compiledPolicies.newValue || {};
+      renderCompiledPolicyBox();
+    }
+    if (area === 'local' && changes.benchmarkJudgeModel) {
+      activeJudgeModel = resolveJudgeModel(changes.benchmarkJudgeModel.newValue).id;
+      if (judgeModelSelect) judgeModelSelect.value = activeJudgeModel;
+    }
+    if (area === 'local' && changes.processingMode) {
+      activeProcessingMode = resolveProcessingMode(changes.processingMode.newValue).id;
+      renderModeChrome();
+      renderBenchmark();
     }
   });
 

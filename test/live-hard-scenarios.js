@@ -219,7 +219,8 @@ const THRESHOLD = 70;
 async function runHardBenchmark() {
   console.log('=============================================================================');
   console.log('🔥 BẮT ĐẦU CHẠY STRESS-TEST 20 KỊCH BẢN NÂNG CAO VỚI TYPESAFE JEV API');
-  console.log(`Model: jev-latest | Endpoint: ${API_URL}`);
+  const activeModel = globalThis.__jevProviders.resolveProvider(API_URL).model;
+  console.log(`Model: ${activeModel} | Endpoint: ${API_URL}`);
   console.log(`Số kịch bản: ${HARD_TEST_CASES.length} | Ngưỡng vi phạm: ${THRESHOLD}%`);
   console.log('=============================================================================\n');
 

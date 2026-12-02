@@ -19,7 +19,7 @@
       id: 'typesafe',
       apiUrl: 'https://api.typesafe.ai/v1',
       hosts: Object.freeze(['api.typesafe.ai']),
-      model: 'jev-latest',
+      model: 'jev-1.14.0',
       probe: 'models',
       keyUrl: 'https://console.typesafe.ai/',
       permission: 'required',
@@ -31,7 +31,7 @@
       id: 'openrouter',
       apiUrl: 'https://openrouter.ai/api/v1',
       hosts: Object.freeze(['openrouter.ai']),
-      model: 'typesafe/jev-1.13',
+      model: 'typesafe/jev-1.14',
       // OpenRouter serves Jev decisions under /api/alpha/decisions; it has no
       // /v1/systemone route. Empty for providers that append /systemone.
       decisionsUrl: 'https://openrouter.ai/api/alpha/decisions',
@@ -48,6 +48,157 @@
   ]);
 
   const CUSTOM_MODEL = 'jev-latest';
+
+  /**
+   * Processing modes for the workshop benchmark:
+   * - `jev`: System One decision model (active provider's Jev model)
+   * - 3 OpenRouter LLMs configured with thinking disabled / minimal:
+   *   - `google/gemini-3.5-flash-lite` (mandatory reasoning -> lowest effort 'minimal', exclude reasoning)
+   *   - `anthropic/claude-haiku-5.5` (reasoning.effort = 'none' -> thinking disabled)
+   *   - `openai/gpt-6-luna` (reasoning.effort = 'none' -> thinking disabled)
+   * Pricing matches OpenRouter's live catalog ($/1M tokens) as fallback when
+   * an endpoint omits `usage.cost`.
+   */
+  const PROCESSING_MODES = Object.freeze([
+    Object.freeze({
+      id: 'jev',
+      kind: 'decision',
+      model: null,
+      label: 'Jev Decision',
+      shortLabel: 'Jev',
+      tag: 'JEV-AI',
+      badgeKey: 'modeBadgeDecision',
+      promptPerM: 0.042,
+      completionPerM: 0,
+      reasoning: null
+    }),
+    Object.freeze({
+      id: 'gemini-3.5-flash-lite',
+      kind: 'llm',
+      model: 'google/gemini-3.5-flash-lite',
+      label: 'Gemini 3.5 Flash Lite',
+      shortLabel: 'Gemini 3.5 Lite',
+      tag: 'GEMINI-3.5',
+      badgeKey: 'modeBadgeNoThinking',
+      promptPerM: 0.3,
+      completionPerM: 2.5,
+      reasoning: Object.freeze({ effort: 'minimal', exclude: true })
+    }),
+    Object.freeze({
+      id: 'claude-haiku-5.5',
+      kind: 'llm',
+      model: 'anthropic/claude-haiku-5.5',
+      label: 'Claude Haiku 5.5',
+      shortLabel: 'Haiku 5.5',
+      tag: 'HAIKU-5.5',
+      badgeKey: 'modeBadgeNoThinking',
+      promptPerM: 0.1,
+      completionPerM: 0.5,
+      reasoning: Object.freeze({ effort: 'none' })
+    }),
+    Object.freeze({
+      id: 'gpt-6-luna',
+      kind: 'llm',
+      model: 'openai/gpt-6-luna',
+      label: 'GPT-6 Luna',
+      shortLabel: 'GPT-6 Luna',
+      tag: 'GPT-6-LUNA',
+      badgeKey: 'modeBadgeNoThinking',
+      promptPerM: 0.1,
+      completionPerM: 0.5,
+      reasoning: Object.freeze({ effort: 'none' })
+    })
+  ]);
+
+  const JUDGE_MODELS = Object.freeze([
+    Object.freeze({
+      id: 'google/gemini-4-neon',
+      label: 'Gemini 4 Neon (Intel 62 · $3/$15)',
+      shortLabel: 'Gemini 4 Neon',
+      intel: 62,
+      promptPerM: 3,
+      completionPerM: 15,
+      reasoning: Object.freeze({ effort: 'medium', exclude: true })
+    }),
+    Object.freeze({
+      id: 'anthropic/claude-fable-5.2',
+      label: 'Claude Fable 5.2 (Intel 65 · $8/$40)',
+      shortLabel: 'Claude Fable 5.2',
+      intel: 65,
+      promptPerM: 8,
+      completionPerM: 40,
+      reasoning: Object.freeze({ effort: 'medium', exclude: true })
+    }),
+    Object.freeze({
+      id: 'openai/gpt-6.2-astra',
+      label: 'GPT-6.2 Astra (Intel 62 · $8/$40)',
+      shortLabel: 'GPT-6.2 Astra',
+      intel: 62,
+      promptPerM: 8,
+      completionPerM: 40,
+      reasoning: Object.freeze({ effort: 'medium', exclude: true })
+    }),
+    Object.freeze({
+      id: 'anthropic/claude-opus-5.5',
+      label: 'Claude Opus 5.5 (Intel 59 · $4/$20)',
+      shortLabel: 'Claude Opus 5.5',
+      intel: 59,
+      promptPerM: 4,
+      completionPerM: 20,
+      reasoning: Object.freeze({ effort: 'medium', exclude: true })
+    }),
+    Object.freeze({
+      id: 'none',
+      label: 'Off',
+      shortLabel: 'Off',
+      intel: 0,
+      promptPerM: 0,
+      completionPerM: 0,
+      reasoning: null
+    })
+  ]);
+
+  function resolveJudgeModel(judgeId) {
+    const id = typeof judgeId === 'string' ? judgeId.trim() : '';
+    return JUDGE_MODELS.find((m) => m.id === id) || JUDGE_MODELS[0];
+  }
+
+  function resolveProcessingMode(modeId) {
+    const id = typeof modeId === 'string' ? modeId.trim() : '';
+    return PROCESSING_MODES.find((m) => m.id === id) || PROCESSING_MODES[0];
+  }
+
+  function effectiveApiUrl(apiUrl, modeId = 'jev') {
+    const mode = resolveProcessingMode(modeId);
+    if (mode.kind === 'llm' && resolveProvider(apiUrl).id === 'typesafe') {
+      return PROVIDERS.find((p) => p.id === 'openrouter').apiUrl;
+    }
+    return apiUrl;
+  }
+
+  function activeModelId(apiUrl, modeId = 'jev') {
+    const mode = resolveProcessingMode(modeId);
+    if (mode.kind === 'llm' && mode.model) return mode.model;
+    return resolveProvider(apiUrl).model;
+  }
+
+  function estimateCostUsd(modeId, promptTokens = 0, completionTokens = 0) {
+    const mode = PROCESSING_MODES.find((m) => m.id === modeId)
+      || JUDGE_MODELS.find((m) => m.id === modeId)
+      || PROCESSING_MODES[0];
+    const p = Number.isFinite(promptTokens) && promptTokens > 0 ? promptTokens : 0;
+    const c = Number.isFinite(completionTokens) && completionTokens > 0 ? completionTokens : 0;
+    return (p * mode.promptPerM + c * mode.completionPerM) / 1_000_000;
+  }
+
+  function formatCostUsd(usd) {
+    const v = Number(usd);
+    if (!Number.isFinite(v) || v <= 0) return '$0.000000';
+    if (v < 0.0001) return `$${v.toFixed(6)}`;
+    if (v < 0.01) return `$${v.toFixed(5)}`;
+    if (v < 1) return `$${v.toFixed(4)}`;
+    return `$${v.toFixed(2)}`;
+  }
 
   function hostnameOf(apiUrl) {
     try {
@@ -97,9 +248,10 @@
     return null;
   }
 
-  /** IndexedDB / hot-cache suffix. Same criteria under two models must not collide. */
-  function decisionCacheSuffix(criteriaHash, apiUrl) {
-    return `_${criteriaHash}_${resolveProvider(apiUrl).model}`;
+  /** IndexedDB / hot-cache suffix. Same criteria under two models or compiled vs raw policy must not collide. */
+  function decisionCacheSuffix(criteriaHash, apiUrl, modeId = 'jev', policyTag = '') {
+    const tag = policyTag ? `_p${policyTag}` : '';
+    return `_${criteriaHash}${tag}_${activeModelId(apiUrl, modeId)}`;
   }
 
   /** OpenRouter and TypeSafe keep separate keys. Every other host shares `custom`. */
@@ -135,9 +287,25 @@
     root.JevFB = root.JevFB || {};
     root.JevFB.resolveProvider = resolveProvider;
     root.JevFB.legacyEndpointMigration = legacyEndpointMigration;
+    root.JevFB.PROCESSING_MODES = PROCESSING_MODES;
+    root.JevFB.JUDGE_MODELS = JUDGE_MODELS;
+    root.JevFB.resolveProcessingMode = resolveProcessingMode;
+    root.JevFB.resolveJudgeModel = resolveJudgeModel;
+    root.JevFB.effectiveApiUrl = effectiveApiUrl;
+    root.JevFB.activeModelId = activeModelId;
+    root.JevFB.estimateCostUsd = estimateCostUsd;
+    root.JevFB.formatCostUsd = formatCostUsd;
     root.__jevProviders = {
       PROVIDERS,
+      PROCESSING_MODES,
+      JUDGE_MODELS,
       resolveProvider,
+      resolveProcessingMode,
+      resolveJudgeModel,
+      effectiveApiUrl,
+      activeModelId,
+      estimateCostUsd,
+      formatCostUsd,
       requiredHosts,
       legacyEndpointMigration,
       decisionCacheSuffix,

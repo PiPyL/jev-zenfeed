@@ -39,6 +39,10 @@
   let config = resolvePlatformSettings(rawConfig, PLATFORM);
 
   let isEngineInitialized = false;
+  let benchmarkCollecting = false; // pauses filtering & hiding during 30-post benchmark collection
+  let benchmarkCollectAbort = false;
+  let benchmarkReleaseTimer = null;
+  let benchmarkHudEl = null;
   let viewportObserver = null;
   let readingZoneObserver = null;
   let mutationObserver = null;
@@ -49,6 +53,7 @@
   const RETRY_DELAY_MS = 450;
   const MAX_RETRIES = 3;
   const RESPONSE_TIMEOUT_MS = 12000; // never leave a post blurred if the worker dies
+  const LLM_RESPONSE_TIMEOUT_MS = 30000; // workshop LLM modes can take longer per batch
   const SCAN_THROTTLE_MS = 300;
   const VISIBLE_RECHECK_MS = 4000;
   const HEARTBEAT_MS = 2000;
@@ -295,9 +300,9 @@
         publicChanged = true;
       }
     });
-    // Only the PRESENCE of a key change matters (a new key/endpoint may make
-    // previously skipped posts evaluable) — its value is never read here.
-    const credentialsChanged = 'apiKey' in changes || 'apiUrl' in changes;
+    // Only the PRESENCE of a key/model/compiled-policy change matters (invalidates
+    // cached verdicts and retries skipped posts).
+    const credentialsChanged = 'apiKey' in changes || 'apiUrl' in changes || 'processingMode' in changes || 'compiledPolicies' in changes;
 
     if (publicChanged) {
       config = { ...resolvePlatformSettings(rawConfig, PLATFORM) };
@@ -575,7 +580,7 @@
    * @param {HTMLElement} postEl
    */
   function evaluatePost(postEl) {
-    if (!postEl || !postEl.isConnected || !config.extensionEnabled) return;
+    if (!postEl || !postEl.isConnected || !config.extensionEnabled || benchmarkCollecting) return;
 
     let st = getState(postEl);
     if (st.pending) return;
@@ -801,7 +806,8 @@
     // Explicit timer cleanup: inside Promise.race the losing timer would keep
     // firing (and pin its timeout handle) long after a successful response.
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('timeout')), RESPONSE_TIMEOUT_MS);
+      const timeoutMs = config.processingMode && config.processingMode !== 'jev' ? LLM_RESPONSE_TIMEOUT_MS : RESPONSE_TIMEOUT_MS;
+      const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
       chrome.runtime.sendMessage({ action: 'EVALUATE_BATCH', items: payload, urgent }).then(
         (res) => { clearTimeout(timer); resolve(res); },
         (err) => { clearTimeout(timer); reject(err); }
@@ -817,6 +823,7 @@
     // Orphaned after an extension reload/update: stop silently instead of
     // throwing "Extension context invalidated" for every queued batch.
     if (!isContextAlive()) { shutdown(); return; }
+    if (benchmarkCollecting) { candidateQueue.length = 0; return; }
     if (candidateQueue.length === 0) return;
 
     // Reading-zone candidates go out first when a batch has to be split —
@@ -862,10 +869,182 @@
     });
   }
 
+  function setBenchmarkHud(text) {
+    if (!text) {
+      if (benchmarkHudEl) { benchmarkHudEl.remove(); benchmarkHudEl = null; }
+      return;
+    }
+    if (!benchmarkHudEl) {
+      benchmarkHudEl = document.createElement('div');
+      benchmarkHudEl.id = 'jev-bench-hud';
+      benchmarkHudEl.className = 'jev-ui';
+      benchmarkHudEl.style.cssText =
+        'position:fixed;right:18px;bottom:18px;z-index:2147483647;padding:10px 14px;border-radius:10px;' +
+        'background:rgba(17,24,39,0.92);color:#f9fafb;font:600 12.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;' +
+        'box-shadow:0 8px 24px rgba(0,0,0,0.32);border:1px solid rgba(59,130,246,0.55);pointer-events:none;max-width:340px;';
+      (document.body || document.documentElement).appendChild(benchmarkHudEl);
+    }
+    benchmarkHudEl.textContent = text;
+  }
+
+  function setBenchmarkModeActive(active, hudText = '') {
+    benchmarkCollecting = active === true;
+    clearTimeout(benchmarkReleaseTimer);
+    benchmarkReleaseTimer = null;
+    if (benchmarkCollecting) {
+      candidateQueue.length = 0;
+      if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
+      // Safety ceiling so filtering can never remain paused if worker restarts
+      benchmarkReleaseTimer = setTimeout(() => setBenchmarkModeActive(false), 180000);
+      if (hudText) setBenchmarkHud(hudText);
+    } else {
+      benchmarkCollectAbort = true;
+      setBenchmarkHud('');
+    }
+  }
+
+  /**
+   * Auto-scroll Facebook to collect `targetCount` unique real posts for the
+   * 4-model workshop benchmark. Extracts posts at every scroll step because
+   * Facebook virtualizes scrolled-past cards; pauses filtering so no post is hidden.
+   */
+  async function collectPostsByScrolling(targetCount = 30) {
+    const target = Math.min(50, Math.max(5, Number(targetCount) || 30));
+    benchmarkCollectAbort = false;
+    setBenchmarkModeActive(true, `⚡ ZenFeed Benchmark: đang thu thập 0 / ${target} bài (không ẩn bài)...`);
+
+    const collected = [];
+    const seenHashes = new Set();
+
+    const harvestVisible = () => {
+      const nodes = typeof JevFB.getPostsWithin === 'function'
+        ? JevFB.getPostsWithin(document, true)
+        : (typeof JevFB.getAllPosts === 'function' ? JevFB.getAllPosts() : []);
+      let added = 0;
+      for (const el of nodes) {
+        if (collected.length >= target) break;
+        if (!el || !el.isConnected || el.closest('.jev-ui')) continue;
+        const extracted = typeof JevFB.extractPostData === 'function' ? JevFB.extractPostData(el) : null;
+        if (!extracted || extracted.notReady || !extracted.text || extracted.text.length < 20) continue;
+        const hash = extracted.hash || JevFB.fastHash(extracted.text);
+        if (seenHashes.has(hash)) continue;
+        seenHashes.add(hash);
+        collected.push({
+          id: `fb_${collected.length + 1}`,
+          author: extracted.author || 'Facebook User',
+          text: extracted.text
+        });
+        added++;
+      }
+      return added;
+    };
+
+    const reportProgress = () => {
+      setBenchmarkHud(`⚡ ZenFeed Benchmark: đang cuộn thu thập ${collected.length} / ${target} bài (không ẩn bài)...`);
+      try {
+        chrome.runtime.sendMessage({
+          action: 'BENCHMARK_COLLECT_PROGRESS',
+          collected: collected.length,
+          target
+        }).catch(() => {});
+      } catch (_) {}
+    };
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const startedAt = Date.now();
+    const MAX_MS = 45000;
+    const MAX_STEPS = 50;
+    const MAX_STAGNANT = 6;
+    let steps = 0;
+    let stagnantSteps = 0;
+    let stoppedReason = 'target_reached';
+
+    harvestVisible();
+    reportProgress();
+
+    while (collected.length < target && !benchmarkCollectAbort && steps < MAX_STEPS && (Date.now() - startedAt) < MAX_MS) {
+      steps++;
+      const stepPx = Math.max(520, Math.round((window.innerHeight || 800) * 0.88));
+      window.scrollBy({ top: stepPx, behavior: 'smooth' });
+
+      // Wait up to 1200ms in short slices so newly rendered Facebook posts are harvested promptly
+      let addedThisStep = 0;
+      for (let slice = 0; slice < 6 && !benchmarkCollectAbort && collected.length < target; slice++) {
+        await sleep(200);
+        addedThisStep += harvestVisible();
+        if (addedThisStep > 0 && slice >= 2) break;
+      }
+
+      reportProgress();
+      if (addedThisStep === 0) {
+        stagnantSteps++;
+        if (stagnantSteps >= MAX_STAGNANT) {
+          stoppedReason = 'end_of_feed';
+          break;
+        }
+      } else {
+        stagnantSteps = 0;
+      }
+    }
+
+    if (benchmarkCollectAbort) stoppedReason = 'cancelled';
+    else if (collected.length < target && stoppedReason === 'target_reached') stoppedReason = 'timeout';
+
+    if (collected.length > 0 && !benchmarkCollectAbort) {
+      setBenchmarkHud(`⚡ Đã thu thập ${collected.length} bài! Đang chạy so sánh 4 model (không ẩn bài)...`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setBenchmarkModeActive(false);
+    }
+
+    return {
+      ok: !benchmarkCollectAbort && collected.length > 0,
+      items: collected.slice(0, target),
+      collected: collected.length,
+      target,
+      stoppedReason
+    };
+  }
+
   // Cache hits are pushed by the worker before the API call for the other
   // posts in the batch finishes, so they are applied without waiting for it.
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message && message.action === 'CACHE_CLEARED') { localCache.clear(); return; }
+    if (message && message.action === 'SET_BENCHMARK_MODE') {
+      setBenchmarkModeActive(message.active === true, message.hudText || '');
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message && message.action === 'STOP_BENCHMARK_COLLECT') {
+      benchmarkCollectAbort = true;
+      setBenchmarkModeActive(false);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message && message.action === 'COLLECT_BENCHMARK_POSTS') {
+      collectPostsByScrolling(message.targetCount || 30).then(sendResponse, () => {
+        setBenchmarkModeActive(false);
+        sendResponse({ ok: false, items: [], collected: 0, stoppedReason: 'error' });
+      });
+      return true;
+    }
+    if (message && message.action === 'GET_SAMPLE_POSTS') {
+      const limit = Math.min(12, Math.max(1, Number(message.limit) || 8));
+      const items = [];
+      const seenHashes = new Set();
+      for (const el of [...visible, ...tracked]) {
+        if (items.length >= limit) break;
+        if (!el || !el.isConnected) continue;
+        const extracted = typeof JevFB.extractPostData === 'function' ? JevFB.extractPostData(el) : null;
+        if (!extracted || !extracted.text || extracted.text.length < 20) continue;
+        const hash = extracted.hash || JevFB.fastHash(extracted.text);
+        if (seenHashes.has(hash)) continue;
+        seenHashes.add(hash);
+        items.push({ id: `feed_${items.length + 1}`, author: extracted.author || 'Unknown', text: extracted.text });
+      }
+      sendResponse({ items });
+      return false;
+    }
     if (!message || message.action !== 'PARTIAL_DECISIONS' || !Array.isArray(message.decisions)) return;
     message.decisions.forEach((d) => {
       const c = inFlight.get(d.id);
@@ -883,7 +1062,7 @@
     // Element recycled/replaced while the request was in flight
     if (postState.get(el) !== st || !el.isConnected) return;
 
-    if (!config.extensionEnabled) {
+    if (!config.extensionEnabled || benchmarkCollecting) {
       if (el.dataset.jevStatus === 'analyzing') delete el.dataset.jevStatus;
       return;
     }

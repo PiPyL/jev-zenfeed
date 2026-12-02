@@ -230,10 +230,10 @@ const expectProvider = (url, id, model, probe) => {
   assert.strictEqual(provider.model, model, url);
   assert.strictEqual(provider.probe, probe, url);
 };
-expectProvider('https://openrouter.ai/api/v1', 'openrouter', 'typesafe/jev-1.13', 'systemone');
-expectProvider('https://openrouter.ai/api/v1/', 'openrouter', 'typesafe/jev-1.13', 'systemone');
-expectProvider('https://openrouter.ai/api', 'openrouter', 'typesafe/jev-1.13', 'systemone');
-expectProvider('https://api.typesafe.ai/v1', 'typesafe', 'jev-latest', 'models');
+expectProvider('https://openrouter.ai/api/v1', 'openrouter', 'typesafe/jev-1.14', 'systemone');
+expectProvider('https://openrouter.ai/api/v1/', 'openrouter', 'typesafe/jev-1.14', 'systemone');
+expectProvider('https://openrouter.ai/api', 'openrouter', 'typesafe/jev-1.14', 'systemone');
+expectProvider('https://api.typesafe.ai/v1', 'typesafe', 'jev-1.14.0', 'models');
 expectProvider('http://localhost:3000', 'custom', 'jev-latest', 'models');
 expectProvider('https://proxy.example.com/v2', 'custom', 'jev-latest', 'models');
 expectProvider('https://evil.openrouter.ai/api/v1', 'custom', 'jev-latest', 'models');
@@ -242,11 +242,12 @@ assert.strictEqual(legacyEndpointMigration({ apiKey: 'jev_existing' }), typesafe
 assert.strictEqual(legacyEndpointMigration({ apiKey: '', apiUrl: '' }), null);
 assert.strictEqual(legacyEndpointMigration({ apiKey: 'sk-or-x', apiUrl: openrouterProvider.apiUrl }), null);
 const onePost = [{ id: 'p', text: 'hello' }];
-assert.strictEqual(createDecisionBody(openrouterProvider.apiUrl, onePost, 'ads').model, 'typesafe/jev-1.13');
-assert.strictEqual(createDecisionBody(typesafeProvider.apiUrl, onePost, 'ads').model, 'jev-latest');
+assert.strictEqual(createDecisionBody(openrouterProvider.apiUrl, onePost, 'ads').model, 'typesafe/jev-1.14');
+assert.strictEqual(createDecisionBody(typesafeProvider.apiUrl, onePost, 'ads').model, 'jev-1.14.0');
 assert.strictEqual(buildRequestBody(onePost, 'ads').model, 'jev-latest');
 assert.notStrictEqual(decisionCacheSuffix('abc', openrouterProvider.apiUrl), decisionCacheSuffix('abc', typesafeProvider.apiUrl));
-assert.ok(decisionCacheSuffix('abc', openrouterProvider.apiUrl).endsWith('_typesafe/jev-1.13'));
+assert.ok(decisionCacheSuffix('abc', openrouterProvider.apiUrl).endsWith('_typesafe/jev-1.14'));
+assert.ok(decisionCacheSuffix('abc', typesafeProvider.apiUrl).endsWith('_jev-1.14.0'));
 // OpenRouter serves Jev under /api/alpha/decisions; the other providers append /systemone.
 assert.strictEqual(openrouterProvider.decisionsUrl, 'https://openrouter.ai/api/alpha/decisions');
 assert.strictEqual(typesafeProvider.decisionsUrl, undefined);
@@ -285,15 +286,16 @@ try {
   assert.strictEqual(credit.success, false);
   assert.match(credit.error, /credit/i);
   assert.deepStrictEqual(calls.map((call) => call.url), ['https://openrouter.ai/api/alpha/decisions']);
-  assert.strictEqual(JSON.parse(calls[0].body).model, 'typesafe/jev-1.13');
+  assert.strictEqual(JSON.parse(calls[0].body).model, 'typesafe/jev-1.14');
   // Filtering itself must hit the same route as the key probe.
   calls.length = 0;
   await evaluateWithJev('sk-or-test', openrouterProvider.apiUrl, [{ id: 'p1', text: 'hello world', author: 'A' }], 'spam', 70);
   assert.deepStrictEqual(calls.map((call) => call.url), ['https://openrouter.ai/api/alpha/decisions']);
-  assert.strictEqual(JSON.parse(calls[0].body).model, 'typesafe/jev-1.13');
+  assert.strictEqual(JSON.parse(calls[0].body).model, 'typesafe/jev-1.14');
   calls.length = 0;
   await evaluateWithJev('jev_test_key_value', typesafeProvider.apiUrl, [{ id: 'p1', text: 'hello world', author: 'A' }], 'spam', 70);
   assert.deepStrictEqual(calls.map((call) => call.url), ['https://api.typesafe.ai/v1/systemone']);
+  assert.strictEqual(JSON.parse(calls[0].body).model, 'jev-1.14.0');
   calls.length = 0;
   globalThis.fetch = async (url) => {
     calls.push(String(url));
@@ -864,6 +866,413 @@ try {
   assert.strictEqual(globalThis.JevFB.shouldHideDecision({ violation: true, confidence: 90, whitelistConfidence: 75 }, 70), true, 'Mirror content script: wl 75 < v 90 vẫn ẩn');
   assert.strictEqual(globalThis.JevFB.shouldHideDecision({ violation: true, confidence: 90, whitelistConfidence: 95 }, 70), false, 'Mirror content script: wl 95 >= v 90 thì giữ bài');
   ok('[N3 Fix] whitelistExempts và mirror shouldHideDecision đồng nhất về semantics.');
+
+  // 39. Workshop Modes Registry: Jev + Gemini 3.5 Flash Lite + Claude Haiku 5.5 + GPT-6 Luna (all no-thinking)
+  const {
+    PROCESSING_MODES,
+    resolveProcessingMode,
+    effectiveApiUrl,
+    activeModelId,
+    estimateCostUsd,
+    formatCostUsd
+  } = globalThis.__jevProviders;
+  assert.deepStrictEqual(
+    PROCESSING_MODES.map(m => m.id),
+    ['jev', 'gemini-3.5-flash-lite', 'claude-haiku-5.5', 'gpt-6-luna'],
+    'Phải có đủ 4 chế độ xử lý: Jev Decision, Gemini 3.5 Flash Lite, Claude Haiku 5.5, GPT-6 Luna'
+  );
+  assert.strictEqual(resolveProcessingMode('gemini-3.5-flash-lite').model, 'google/gemini-3.5-flash-lite');
+  assert.strictEqual(resolveProcessingMode('claude-haiku-5.5').model, 'anthropic/claude-haiku-5.5');
+  assert.strictEqual(resolveProcessingMode('gpt-6-luna').model, 'openai/gpt-6-luna');
+  assert.strictEqual(resolveProcessingMode('unknown-id').id, 'jev', 'Mode không hợp lệ phải fallback về jev');
+  assert.deepStrictEqual(resolveProcessingMode('gemini-3.5-flash-lite').reasoning, { effort: 'minimal', exclude: true },
+    'Gemini 3.5 Flash Lite có mandatory reasoning -> dùng mức thấp nhất minimal + exclude');
+  assert.deepStrictEqual(resolveProcessingMode('claude-haiku-5.5').reasoning, { effort: 'none' },
+    'Claude Haiku 5.5 phải tắt thinking bằng reasoning.effort = none');
+  assert.deepStrictEqual(resolveProcessingMode('gpt-6-luna').reasoning, { effort: 'none' },
+    'GPT-6 Luna phải tắt thinking bằng reasoning.effort = none');
+  assert.strictEqual(effectiveApiUrl('https://api.typesafe.ai/v1', 'claude-haiku-5.5'), 'https://openrouter.ai/api/v1',
+    'Chọn LLM khi đang ở endpoint TypeSafe phải tự định tuyến sang OpenRouter');
+  assert.strictEqual(effectiveApiUrl('https://api.typesafe.ai/v1', 'jev'), 'https://api.typesafe.ai/v1');
+  assert.strictEqual(activeModelId('https://openrouter.ai/api/v1', 'gpt-6-luna'), 'openai/gpt-6-luna');
+  assert.notStrictEqual(
+    decisionCacheSuffix('abc', openrouterProvider.apiUrl, 'jev'),
+    decisionCacheSuffix('abc', openrouterProvider.apiUrl, 'gemini-3.5-flash-lite'),
+    'Cache giữa Jev và các LLM không được đè lên nhau'
+  );
+  assert.strictEqual(formatCostUsd(0.000018), '$0.000018');
+  assert.strictEqual(formatCostUsd(0.00125), '$0.00125');
+  assert(estimateCostUsd('jev', 1000, 0) < estimateCostUsd('gemini-3.5-flash-lite', 1000, 100),
+    'Chi phí Jev phải rẻ hơn rõ rệt so với Gemini 3.5 Flash Lite');
+  ok('[Workshop] Registry 4 chế độ model (Jev, Gemini 3.5 Flash Lite, Haiku 5.5, GPT-6 Luna) + no-thinking + cache tách biệt.');
+
+  // 40. LLM Chat Completions builder, parser, and usage/cost extraction
+  const {
+    buildLlmChatBody,
+    parseLlmDecisions,
+    extractUsageMetrics,
+    evaluateBatchWithMetrics,
+    chatCompletionsEndpoint
+  } = await import('../src/background/jev-client.js');
+  assert.strictEqual(chatCompletionsEndpoint('https://openrouter.ai/api/v1', 'claude-haiku-5.5'), 'https://openrouter.ai/api/v1/chat/completions');
+  assert.strictEqual(chatCompletionsEndpoint('https://api.typesafe.ai/v1', 'gpt-6-luna'), 'https://openrouter.ai/api/v1/chat/completions');
+  assert.strictEqual(chatCompletionsEndpoint(BASE, 'gemini-3.5-flash-lite'), `${BASE}/v1/chat/completions`);
+
+  const haikuBody = buildLlmChatBody(
+    [{ id: 'p1', author: 'Shop', text: 'Tuyển dụng kỹ sư AI' }],
+    'Tuyển dụng, cờ bạc',
+    'IT, AI',
+    'claude-haiku-5.5'
+  );
+  assert.strictEqual(haikuBody.model, 'anthropic/claude-haiku-5.5');
+  assert.deepStrictEqual(haikuBody.reasoning, { effort: 'none' });
+  assert.strictEqual('temperature' in haikuBody, false, 'Không gửi temperature vì Haiku 5.5 / GPT-6 Luna không hỗ trợ');
+  assert.deepStrictEqual(haikuBody.usage, { include: true }, 'Phải bật usage.include để lấy chi phí thực tế từ OpenRouter');
+  assert.strictEqual(haikuBody.response_format.type, 'json_schema');
+  assert.deepStrictEqual(haikuBody.response_format.json_schema.schema.properties.results.items.required, ['id', 'violate', 'whitelist']);
+
+  const llmParsed = parseLlmDecisions({
+    choices: [{
+      message: {
+        content: '```json\n{"results":[{"id":"a","violate":0.92,"whitelist":0.1},{"id":"b","violate":90,"whitelist":95}]}\n```'
+      }
+    }]
+  }, [{ id: 'a' }, { id: 'b' }, { id: 'c' }], 0.70, 'Tuyển dụng', 'IT');
+  assert.strictEqual(llmParsed[0].shouldHide, true);
+  assert.strictEqual(llmParsed[0].confidence, 92);
+  assert.strictEqual(llmParsed[1].shouldHide, false, 'Whitelist 95 >= violate 90 phải giữ bài');
+  assert.strictEqual(llmParsed[2].error, true, 'Thiếu kết quả trong JSON LLM => error (không cache poisoning)');
+
+  const exactMetrics = extractUsageMetrics({
+    model: 'openai/gpt-6-luna-20260922',
+    usage: { prompt_tokens: 500, completion_tokens: 80, cost: 0.00009 }
+  }, 'gpt-6-luna', 'openai/gpt-6-luna', '{}', 40, 1250, 4);
+  assert.strictEqual(exactMetrics.costUsd, 0.00009);
+  assert.strictEqual(exactMetrics.costEstimated, false);
+  assert.strictEqual(exactMetrics.msPerPost, 313);
+  assert.strictEqual(exactMetrics.promptTokens, 500);
+  assert.strictEqual(exactMetrics.completionTokens, 80);
+
+  const estMetrics = extractUsageMetrics({
+    model: 'typesafe/jev-1.14',
+    usage: { input_tokens: 1000, output_tokens: 0 }
+  }, 'jev', 'typesafe/jev-1.14', '{}', 0, 140, 2);
+  assert.strictEqual(estMetrics.costEstimated, true);
+  assert.strictEqual(Number(estMetrics.costUsd.toFixed(6)), 0.000042);
+  ok('[Workshop] LLM payload (strict schema, no thinking, usage.include), parser & trích xuất tốc độ/chi phí chính xác.');
+
+  // 41. End-to-end integration: LLM modes + Background benchmarkStats + rich logs + i18n
+  const llmLive = await evaluateBatchWithMetrics(
+    'mock_jev_test_key_local',
+    BASE,
+    [
+      { id: 'llm_1', text: 'Kèo cá độ bóng đá cực thơm', author: 'Bet' },
+      { id: 'llm_2', text: 'Chia sẻ kinh nghiệm học React', author: 'Dev' }
+    ],
+    'Cá độ bóng đá, cờ bạc',
+    70,
+    '',
+    'gemini-3.5-flash-lite'
+  );
+  assert.deepStrictEqual(llmLive.results.map(r => [r.shouldHide, r.error]), [[true, undefined], [false, undefined]]);
+  assert.strictEqual(llmLive.metrics.modeId, 'gemini-3.5-flash-lite');
+  assert.strictEqual(llmLive.metrics.costEstimated, false, 'Mock OpenRouter trả usage.cost thật');
+  assert(llmLive.metrics.promptTokens > 0 && llmLive.metrics.completionTokens > 0);
+
+  // Switch background worker to GPT-6 Luna and evaluate a fresh post -> accumulates benchmarkStats & emits speed/cost log
+  await fake.send({ action: 'RESET_BENCHMARK_STATS' }, { id: 'test-extension' });
+  await fake.chrome.storage.local.set({
+    apiUrl: BASE,
+    apiKey: 'mock_jev_test_key_local',
+    processingMode: 'gpt-6-luna'
+  });
+  const bgLlmRes = await evaluate([{ id: 'bg_l1', hash: 'h_luna_1', text: 'Kèo cá độ bóng đá cực thơm', author: 'Bet' }]);
+  assert.strictEqual(bgLlmRes[0].shouldHide, true);
+  const benchAfter = await fake.send({ action: 'GET_BENCHMARK_STATS' }, { id: 'test-extension' });
+  assert(benchAfter['gpt-6-luna'] && benchAfter['gpt-6-luna'].calls === 1 && benchAfter['gpt-6-luna'].posts === 1,
+    'Benchmark phải ghi nhận số call/post cho GPT-6 Luna');
+  assert(benchAfter['gpt-6-luna'].totalCostUsd > 0 && benchAfter['gpt-6-luna'].promptTokens > 0,
+    'Benchmark phải ghi nhận chi phí và token');
+  const recentLogs = await getLogs();
+  const lunaLog = recentLogs.find(l => l.tag === 'GPT-6-LUNA' && l.key === 'logBatchMetrics');
+  assert(lunaLog && lunaLog.meta && lunaLog.meta.modeId === 'gpt-6-luna' && Number.isFinite(lunaLog.meta.costUsd),
+    'Log hoạt động phải mang đầy đủ metadata tốc độ & chi phí cho workshop');
+  assert(lunaLog.message.includes('ms') && lunaLog.message.includes('$'), 'Log text phải hiển thị rõ ms và $');
+  assert.strictEqual(await fake.send({ action: 'GET_BENCHMARK_STATS' }), undefined, 'Content script không được đọc benchmarkStats');
+  await fake.chrome.storage.local.set({ processingMode: 'jev' });
+
+  // Verify popup wiring & all 10 languages for workshop i18n keys
+  const popupHtmlWorkshop = fs.readFileSync(path.resolve('src/popup/popup.html'), 'utf8');
+  const popupJsWorkshop = fs.readFileSync(path.resolve('src/popup/popup.js'), 'utf8');
+  ['id="modeChips"', 'id="benchmarkList"', 'id="btnResetBenchmark"', 'id="btnRunHeadToHead"', 'id="benchmarkStatusBar"', 'id="benchmarkProgressWrap"', 'id="judgeModelSelect"', 'id="benchmarkJudgeSummary"'].forEach(needle => {
+    assert(popupHtmlWorkshop.includes(needle), `popup.html thiếu ${needle}`);
+  });
+  ['GET_BENCHMARK_STATS', 'RESET_BENCHMARK_STATS', 'RUN_HEAD_TO_HEAD_BENCHMARK', 'CANCEL_HEAD_TO_HEAD_BENCHMARK', 'renderModeChoices', 'renderJudgeChoices', 'log-metrics-bar', 'effectiveP50PerPost'].forEach(needle => {
+    assert(popupJsWorkshop.includes(needle), `popup.js thiếu ${needle}`);
+  });
+  const WORKSHOP_KEYS = [
+    'modeCardTitle', 'modeBadgeDecision', 'modeBadgeNoThinking', 'modeHintDecision', 'modeHintLlm',
+    'modeHintNeedOpenRouterKey', 'toastModeSwitched', 'benchCardTitle', 'benchResetTitle', 'benchEmpty',
+    'benchRunH2h', 'benchRunningH2h', 'benchStopH2h', 'benchRunH2hTitle', 'benchStatusH2h',
+    'benchStatusCancelled', 'benchSourceFeed', 'benchSourceSample', 'benchProgressCollecting',
+    'benchProgressEvaluating', 'benchProgressJudging', 'benchStatusLiveHint', 'benchStatusContextChanged',
+    'benchBaseline', 'benchSlower', 'benchFaster', 'benchCostMore', 'benchHiddenRatio', 'benchErrors',
+    'benchPerPost', 'benchPer1k', 'benchCallsPosts', 'benchJudgeLabel', 'benchJudgeOff',
+    'benchJudgeSummary', 'benchJudgeScoreLine', 'benchJudgeMissingPart', 'benchStatusIncomplete',
+    'benchPartialBadge', 'toastBenchmarkReset', 'toastH2hDone', 'toastH2hCancelled',
+    'toastH2hNeedFacebook', 'toastH2hNoPosts', 'toastH2hNoKey', 'logBenchmarkReset',
+    'logBenchCollected', 'logBatchMetrics', 'logJudgeSummary'
+  ];
+  SUPPORTED_LANGUAGES.forEach((lang) => {
+    WORKSHOP_KEYS.forEach((key) => {
+      assert.notStrictEqual(translate(lang.code, key), key, `${lang.code} thiếu khóa workshop ${key}`);
+    });
+    assert(!/0\s*(?:output\s*tokens?|token\s*output)/i.test(translate(lang.code, 'modeHintDecision')),
+      `${lang.code}: modeHintDecision không được ghi "0 output tokens" gây mâu thuẫn với usage.output_tokens của OpenRouter`);
+  });
+  ok('[Workshop Integration] End-to-end LLM evaluation, benchmarkStats, log tốc độ/chi phí, popup wiring & 10 ngôn ngữ đều đạt.');
+
+  // 42. Head-to-Head 4-Model 30-Post Facebook Auto-Scroll Benchmark (no hiding) + sender guard
+  assert.strictEqual(await fake.send({ action: 'RUN_HEAD_TO_HEAD_BENCHMARK' }), undefined,
+    'Content script không được phép chạy RUN_HEAD_TO_HEAD_BENCHMARK');
+  assert.strictEqual(await fake.send({ action: 'CANCEL_HEAD_TO_HEAD_BENCHMARK' }), undefined,
+    'Content script không được phép hủy benchmark');
+  await fake.chrome.storage.local.set({ apiUrl: BASE, apiKey: 'mock_jev_test_key_local', processingMode: 'jev' });
+
+  // 42a. Without an open facebook.com tab => clean no_facebook_tab error
+  const noFb = await fake.send({ action: 'RUN_HEAD_TO_HEAD_BENCHMARK', targetCount: 30 }, { id: 'test-extension' });
+  assert.strictEqual(noFb.success, false);
+  assert.strictEqual(noFb.errorCode, 'no_facebook_tab', 'Không mở facebook.com phải báo rõ no_facebook_tab');
+
+  // 42b. With an open facebook.com tab returning 30 scraped posts => 5 batches x 6 posts across all 4 models, NO hiding
+  const tabMessages = [];
+  fake.chrome.tabs.query = async (q) => (String(q.url || '').includes('facebook.com') ? [{ id: 42, url: 'https://www.facebook.com/' }] : []);
+  fake.chrome.tabs.sendMessage = async (tabId, msg) => {
+    tabMessages.push({ tabId, action: msg.action, active: msg.active, targetCount: msg.targetCount });
+    if (msg.action === 'COLLECT_BENCHMARK_POSTS') {
+      const items = Array.from({ length: 30 }, (_, i) => ({
+        id: `fb_${i + 1}`,
+        author: `User ${i + 1}`,
+        text: i % 3 === 0
+          ? `Bài viết số ${i + 1}: quảng cáo cá độ bóng đá tài xỉu nổ hũ cực lớn!`
+          : `Bài viết số ${i + 1}: chia sẻ kinh nghiệm học lập trình và thiết kế hệ thống AI.`
+      }));
+      return { ok: true, items, collected: 30, target: 30, stoppedReason: 'target_reached' };
+    }
+    return { ok: true };
+  };
+  const h2h = await fake.send({ action: 'RUN_HEAD_TO_HEAD_BENCHMARK', targetCount: 30 }, { id: 'test-extension' });
+  assert.strictEqual(h2h.success, true, 'Head-to-Head 30 bài phải chạy thành công');
+  assert.strictEqual(h2h.source, 'facebook-scroll');
+  assert.strictEqual(h2h.postCount, 30);
+  assert.strictEqual(h2h.batchesPerModel, 5, '30 bài chia batch 6 bài => 5 batch/model');
+  assert.strictEqual(h2h.meta.kind, 'head-to-head');
+  assert.strictEqual(h2h.meta.running, false);
+  assert.strictEqual(h2h.outcomes.length, 4, 'Phải chạy đủ cả 4 model');
+  ['jev', 'gemini-3.5-flash-lite', 'claude-haiku-5.5', 'gpt-6-luna'].forEach((id) => {
+    const row = h2h.stats[id];
+    assert(row && row.calls === 5 && row.posts === 30, `Model ${id} phải chạy 5 batch trên đủ 30 bài`);
+    assert.strictEqual(row.hidden, 10, `Model ${id} phải gắn cờ đúng 10/30 bài vi phạm (không ẩn trên DOM)`);
+    assert(Number.isFinite(row.p50Ms) && Number.isFinite(row.p50PerPostMs), `Model ${id} phải có p50Ms và p50PerPostMs`);
+    assert(row.promptTokens > 0 && row.totalCostUsd > 0, `Model ${id} phải có số token và chi phí hợp lệ`);
+    assert(row.judgeScore && row.judgeScore.compared === 30 && row.judgeScore.accuracy === 100 && row.judgeScore.f1 === 100,
+      `Model ${id} phải được trọng tài chấm điểm đúng 30/30 (accuracy 100%)`);
+  });
+  assert(h2h.judge && h2h.judge.modelId === 'google/gemini-4-neon' && h2h.judge.judgedPosts === 30 && h2h.judge.judgeHidden === 10,
+    'Phải có tóm tắt kết quả Trọng tài mặc định Gemini 4 Neon trên đủ 30 bài');
+  assert(tabMessages.some(m => m.action === 'COLLECT_BENCHMARK_POSTS' && m.targetCount === 30),
+    'Phải yêu cầu tab Facebook tự cuộn thu thập 30 bài');
+  assert(tabMessages[tabMessages.length - 1].action === 'SET_BENCHMARK_MODE' && tabMessages[tabMessages.length - 1].active === false,
+    'Phải tắt chế độ benchmark mode / HUD sau khi xong');
+  assert(!tabMessages.some(m => m.action === 'PARTIAL_DECISIONS'),
+    'Chế độ benchmark tuyệt đối không gửi lệnh ẩn bài lên DOM Facebook');
+
+  // 42c. Live-feed batch right after H2H must NOT pollute the locked 30-post Head-to-Head table
+  await evaluate([{ id: 'live_after_h2h', hash: 'h_live_after_h2h', text: 'Kèo cá độ bóng đá sau benchmark', author: 'Ad' }]);
+  const statsAfterLive = await fake.send({ action: 'GET_BENCHMARK_STATS' }, { id: 'test-extension' });
+  assert.strictEqual(statsAfterLive.jev.posts, 30, 'Bài live sau benchmark KHÔNG được cộng lẫn vào bảng Head-to-Head 30 bài');
+  assert.strictEqual(statsAfterLive.__meta.kind, 'head-to-head', 'Trạng thái Head-to-Head phải được giữ nguyên');
+
+  // 42d. Unit test confusion matrix scoring (TP/TN/FP/FN, Accuracy, Precision, Recall, F1)
+  const { scoreModelAgainstJudge, buildJudgeChatBody } = await import('../src/background/jev-client.js');
+  const judgeBody = buildJudgeChatBody([{ id: 'j1', author: 'A', text: 'Quảng cáo cá độ' }], 'Cá độ', '', 'anthropic/claude-fable-5.2');
+  assert.strictEqual(judgeBody.model, 'anthropic/claude-fable-5.2');
+  assert.deepStrictEqual(judgeBody.reasoning, { effort: 'medium', exclude: true });
+  assert.strictEqual(judgeBody.response_format.json_schema.name, 'benchmark_judge_verdicts');
+  const jMap = new Map([
+    ['1', { shouldHide: true }], ['2', { shouldHide: true }], ['3', { shouldHide: true }],
+    ['4', { shouldHide: false }], ['5', { shouldHide: false }]
+  ]);
+  const mMap = new Map([
+    ['1', { shouldHide: true }], ['2', { shouldHide: true }], ['3', { shouldHide: false }], // 1 FN
+    ['4', { shouldHide: true }], ['5', { shouldHide: false }]                               // 1 FP
+  ]);
+  const score = scoreModelAgainstJudge(jMap, mMap);
+  assert.deepStrictEqual({ compared: score.compared, correct: score.correct, tp: score.tp, tn: score.tn, fp: score.fp, fn: score.fn, accuracy: score.accuracy, f1: score.f1 },
+    { compared: 5, correct: 3, tp: 2, tn: 1, fp: 1, fn: 1, accuracy: 60, f1: 67 });
+
+  delete fake.chrome.tabs.query;
+  delete fake.chrome.tabs.sendMessage;
+  ok('[Workshop 30-Post FB Benchmark + Judge] Tự cuộn Facebook lấy 30 bài, chấm 4 model + trọng tài Gemini 4 Neon, ma trận FP/FN/F1 & khóa bảng H2H.');
+
+  // 43. Production Shared Criteria Compiler (openai/gpt-6-luna) + Local Scoped Exclusion Fallback
+  const {
+    CRITERIA_COMPILER_MODEL,
+    buildCriteriaCompilerBody,
+    buildLocalCompiledPolicy,
+    compileFilterCriteria,
+    resolveEffectivePolicy
+  } = await import('../src/background/jev-client.js');
+
+  assert.strictEqual(CRITERIA_COMPILER_MODEL, 'openai/gpt-6-luna');
+  const rawScreenshotCrit = 'quảng cáo, tuyển dụng ngoài ngành IT, bất động sản, cờ bạc, cryto, spam, drama';
+  const scopedPart = partitionCriteria(rawScreenshotCrit);
+  assert(scopedPart.hide.includes('tuyển dụng'), 'Parser cục bộ phải tách "tuyển dụng ngoài ngành IT" -> hide: "tuyển dụng"');
+  assert(scopedPart.except.includes('tuyển dụng IT'), 'Parser cục bộ phải giữ ngữ cảnh ngoại lệ "tuyển dụng IT" (không để trần "IT")');
+  const localCompiled = buildLocalCompiledPolicy(rawScreenshotCrit, '');
+  assert(localCompiled.hideTopics.includes('crypto') && !localCompiled.hideTopics.includes('cryto'),
+    'Local fallback phải sửa lỗi chính tả cryto -> crypto');
+
+  const compilerReq = buildCriteriaCompilerBody(rawScreenshotCrit, '');
+  assert.strictEqual(compilerReq.model, 'openai/gpt-6-luna');
+  assert.deepStrictEqual(compilerReq.reasoning, { effort: 'low', exclude: true });
+  assert.strictEqual(compilerReq.response_format.json_schema.name, 'compiled_filter_policy');
+
+  // Sender guard: content script cannot trigger COMPILE_CRITERIA
+  assert.strictEqual(await fake.send({ action: 'COMPILE_CRITERIA', filterCriteria: rawScreenshotCrit }), undefined,
+    'Content script không được phép gọi COMPILE_CRITERIA');
+
+  // Compile via background worker (hits mock /v1/chat/completions)
+  const compileRes = await fake.send({
+    action: 'COMPILE_CRITERIA',
+    filterCriteria: rawScreenshotCrit,
+    whitelistCriteria: ''
+  }, { id: 'test-extension' });
+  assert.strictEqual(compileRes.success, true);
+  assert.strictEqual(compileRes.policy.source, 'ai');
+  assert(compileRes.policy.hideTopics.includes('crypto'), 'AI compiler phải sửa cryto -> crypto');
+  assert(compileRes.policy.keepExceptions.some(e => /tuyển dụng/i.test(e) && /IT/i.test(e)),
+    'AI compiler phải tách ngoại lệ có ngữ cảnh "tuyển dụng ngành IT"');
+
+  // Unified policy injection into Jev (Atomic Questions), LLM (calibration cutoff), and Judge (threshold)
+  const jevCompiledBody = buildRequestBody([{ id: 'p1', text: 'Tuyển lập trình viên AI' }], rawScreenshotCrit, '', 'typesafe/jev-1.14', compileRes.policy);
+  assert(jevCompiledBody.questions.p1__violate && jevCompiledBody.questions.p1__whitelist,
+    'Jev nhận compiledPolicy có ngoại lệ phải tự động bật Atomic Questions');
+  assert.strictEqual(jevCompiledBody.questions.p1__violate.criteria.true, compileRes.policy.rubricTrue);
+  const llmCompiledBody = buildLlmChatBody([{ id: 'p1', text: 'Tuyển lập trình viên AI' }], rawScreenshotCrit, '', 'gpt-6-luna', compileRes.policy, 80);
+  assert(llmCompiledBody.messages[0].content.includes('0.80'), 'LLM prompt phải đồng bộ thang neo theo ngưỡng 80%');
+  assert(llmCompiledBody.response_format.json_schema.schema.properties.results.items.required.includes('whitelist'),
+    'LLM schema phải tự bật trường whitelist khi compiledPolicy có ngoại lệ');
+  const judgeCompiledBody = buildJudgeChatBody([{ id: 'p1', text: 'Tuyển lập trình viên AI' }], rawScreenshotCrit, '', 'google/gemini-4-neon', compileRes.policy, 80);
+  assert(judgeCompiledBody.messages[0].content.includes('80%'), 'Judge prompt phải đồng bộ theo ngưỡng 80% của người dùng');
+
+  // Cache suffix isolation between raw vs compiled
+  assert.notStrictEqual(
+    decisionCacheSuffix('abc', openrouterProvider.apiUrl, 'jev', ''),
+    decisionCacheSuffix('abc', openrouterProvider.apiUrl, 'jev', 'c123'),
+    'Cache giữa tiêu chí thô và tiêu chí đã biên dịch phải tách biệt'
+  );
+  // TypeSafe-only fallback works offline with zero error
+  const tsFallback = await compileFilterCriteria('jev_only_key', typesafeProvider.apiUrl, rawScreenshotCrit, '');
+  assert.strictEqual(tsFallback.success, true);
+  assert.strictEqual(tsFallback.policy.source, 'local');
+  assert.strictEqual(resolveEffectivePolicy(rawScreenshotCrit, '', { ...compileRes.policy, disabled: true }).isCompiled, false);
+
+  // Popup wiring + all 10 languages for compiler i18n
+  const popupHtmlComp = fs.readFileSync(path.resolve('src/popup/popup.html'), 'utf8');
+  const popupJsComp = fs.readFileSync(path.resolve('src/popup/popup.js'), 'utf8');
+  ['id="compiledPolicyBox"', 'id="btnToggleCompiledPreview"', 'id="btnToggleCompiledMode"'].forEach(needle => {
+    assert(popupHtmlComp.includes(needle), `popup.html thiếu ${needle}`);
+  });
+  ['COMPILE_CRITERIA', 'renderCompiledPolicyBox', 'compileCurrentCriteria'].forEach(needle => {
+    assert(popupJsComp.includes(needle), `popup.js thiếu ${needle}`);
+  });
+  const COMPILER_KEYS = [
+    'compiledCompiling', 'compiledSummaryAi', 'compiledSummaryLocal', 'compiledSummaryRaw',
+    'compiledSummaryNotYet', 'compiledBtnShow', 'compiledBtnHide', 'compiledBtnUseRaw',
+    'compiledBtnOptimize', 'compiledHideTitle', 'compiledKeepTitle',
+    'toastCriteriaCompiled', 'toastCriteriaUseRaw', 'logCriteriaCompiled'
+  ];
+  SUPPORTED_LANGUAGES.forEach((lang) => {
+    COMPILER_KEYS.forEach((key) => {
+      assert.notStrictEqual(translate(lang.code, key), key, `${lang.code} thiếu khóa compiler ${key}`);
+    });
+  });
+  ok('[Criteria Compiler] GPT-6 Luna biên dịch tiêu chí 1 lần, đồng bộ Jev/LLM/Judge, fallback TypeSafe & đủ 10 ngôn ngữ.');
+
+  // 44. Benchmark Fairness & Reliability: max_tokens headroom, string prob coercion, retry, bisect & missing penalty
+  const sixItems = Array.from({ length: 6 }, (_, i) => ({ id: `t_${i + 1}`, author: 'A', text: 'Nội dung test' }));
+  const sixBody = buildLlmChatBody(sixItems, 'Cá độ', '', 'gpt-6-luna');
+  assert(sixBody.max_tokens >= 768, `max_tokens cho batch 6 bài phải >= 768 để tránh cắt cụt JSON (got ${sixBody.max_tokens})`);
+
+  const strProbParsed = parseLlmDecisions({
+    choices: [{ message: { content: JSON.stringify({ results: [{ id: 's1', violate: '0.92' }, { id: 's2', violate: '15' }] }) } }]
+  }, [{ id: 's1' }, { id: 's2' }], 0.70, 'Cá độ', '');
+  assert.strictEqual(strProbParsed[0].shouldHide, true);
+  assert.strictEqual(strProbParsed[0].confidence, 92);
+  assert.strictEqual(strProbParsed[1].shouldHide, false);
+  assert.strictEqual(strProbParsed[1].confidence, 15);
+
+  const partialScore = scoreModelAgainstJudge(
+    new Map([['1', { shouldHide: true }], ['2', { shouldHide: true }], ['3', { shouldHide: false }], ['4', { shouldHide: false }]]),
+    new Map([['1', { shouldHide: true }], ['2', { shouldHide: true }], ['3', { shouldHide: false }]]) // missing #4
+  );
+  assert.deepStrictEqual(
+    { compared: partialScore.compared, answered: partialScore.answered, missing: partialScore.missing, correct: partialScore.correct, accuracy: partialScore.accuracy },
+    { compared: 4, answered: 3, missing: 1, correct: 3, accuracy: 75 },
+    'Bài thiếu câu trả lời phải tính vào mẫu số compared & missing để không nâng khống accuracy'
+  );
+
+  // 44a. Flaky GPT-6 Luna batch (truncated JSON on attempt 1, succeeds on retry) -> recovers to 30/30 posts
+  await fake.chrome.storage.local.set({ apiUrl: BASE, apiKey: 'mock_jev_test_key_local', processingMode: 'jev', filterCriteria: 'Cá độ bóng đá, cờ bạc', whitelistCriteria: '' });
+  fake.chrome.tabs.query = async (q) => (String(q.url || '').includes('facebook.com') ? [{ id: 43, url: 'https://www.facebook.com/' }] : []);
+  fake.chrome.tabs.sendMessage = async (_tabId, msg) => {
+    if (msg.action === 'COLLECT_BENCHMARK_POSTS') {
+      const items = Array.from({ length: 30 }, (_, i) => ({
+        id: `flaky_${i + 1}`,
+        author: `User ${i + 1}`,
+        text: i === 7
+          ? 'Bài số 8 __fail_once_truncate__ chia sẻ kinh nghiệm học lập trình AI.'
+          : (i % 3 === 0 ? `Bài ${i + 1}: quảng cáo cá độ bóng đá tài xỉu!` : `Bài ${i + 1}: chia sẻ cuộc sống thường ngày.`)
+      }));
+      return { ok: true, items, collected: 30, target: 30, stoppedReason: 'target_reached' };
+    }
+    return { ok: true };
+  };
+  const h2hFlaky = await fake.send({ action: 'RUN_HEAD_TO_HEAD_BENCHMARK', targetCount: 30 }, { id: 'test-extension' });
+  assert.strictEqual(h2hFlaky.success, true);
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].calls, 5, 'GPT-6 Luna phải phục hồi đủ 5 lần gọi thành công sau retry');
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].posts, 30, 'GPT-6 Luna phải chấm đủ 30/30 bài sau retry');
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].failedCalls, 1, 'Lần gọi bị cắt cụt đầu tiên vẫn phải được ghi nhận là 1 lỗi');
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].lastErrorReason, 'truncated (max_tokens)');
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].judgeScore.compared, 30);
+  assert.strictEqual(h2hFlaky.stats['gpt-6-luna'].judgeScore.missing, 0);
+  assert.deepStrictEqual(h2hFlaky.meta.incompleteModels, [], 'Tất cả model đủ 30/30 bài => incompleteModels rỗng');
+
+  // 44b. 1 permanently refused post in a 6-post batch -> bisect rescues the other 5 posts (29/30) & flags incompleteModels
+  fake.chrome.tabs.sendMessage = async (_tabId, msg) => {
+    if (msg.action === 'COLLECT_BENCHMARK_POSTS') {
+      const items = Array.from({ length: 12 }, (_, i) => ({
+        id: `refuse_${i + 1}`,
+        author: `User ${i + 1}`,
+        text: i === 8
+          ? 'Bài số 9 __always_refuse__ quảng cáo cá độ bóng đá!'
+          : (i % 3 === 0 ? `Bài ${i + 1}: quảng cáo cá độ bóng đá tài xỉu!` : `Bài ${i + 1}: chia sẻ công nghệ hữu ích.`)
+      }));
+      return { ok: true, items, collected: 12, target: 12, stoppedReason: 'target_reached' };
+    }
+    return { ok: true };
+  };
+  const h2hRefuse = await fake.send({ action: 'RUN_HEAD_TO_HEAD_BENCHMARK', targetCount: 12 }, { id: 'test-extension' });
+  assert.strictEqual(h2hRefuse.success, true);
+  assert.strictEqual(h2hRefuse.stats['gpt-6-luna'].posts, 11, 'Bisect phải cứu được 5 bài sạch trong batch 6 bài bị refusal (11/12 bài)');
+  assert.strictEqual(h2hRefuse.stats['gpt-6-luna'].lastErrorReason, 'refusal');
+  assert.strictEqual(h2hRefuse.stats['gpt-6-luna'].judgeScore.compared, 12, 'Trọng tài phải giữ mẫu số 12 bài khi có 1 bài bị từ chối');
+  assert.strictEqual(h2hRefuse.stats['gpt-6-luna'].judgeScore.missing, 1);
+  assert(h2hRefuse.meta.incompleteModels.includes('gpt-6-luna'), 'incompleteModels phải cảnh báo gpt-6-luna chấm thiếu bài');
+  delete fake.chrome.tabs.query;
+  delete fake.chrome.tabs.sendMessage;
+  ok('[Benchmark Fairness] max_tokens >= 768, retry phục hồi đủ 30/30 bài, bisect cách ly bài refusal & chấm điểm thiếu mẫu công bằng.');
 } finally {
   mockServer.kill();
 }
